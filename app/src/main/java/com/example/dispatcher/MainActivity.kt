@@ -175,7 +175,9 @@ private val READ_TOOLS = listOf(
     ToolDesc("finance_rules", "Показываю правила SMS…", "список пользовательских правил парсинга банковских SMS; query пусто — список, 'delete ID' — удалить правило, 'reset' — удалить все"),
     ToolDesc("read_pushes", "Читаю уведомления…", "последние уведомления: источник, заголовок, текст; query — необязательный фильтр по источнику/тексту, «Walter» — только алерты Walter"),
     ToolDesc("read_apps", "Смотрю установленные приложения…", "список установленных приложений"),
-    ToolDesc("open_capability", "Открываю по функции…", "открыть приложение по функции, включая одиночные запросы (галерея, переводы, навигация, счётчик калорий, повтор заказа); deep link/главный экран/уточнение выбирает локальный capability-роутер; NotFound возвращает установленные приложения"),
+    ToolDesc("open_capability", "Открываю по функции…", "открыть приложение или глубокое действие; query — функция или JSON {capability,params:{...},confirmed?}; только verified URI запускаются, CONFIRM требует текстового подтверждения"),
+    ToolDesc("capability_scan", "Сканирую глубокие ссылки…", "обнаружить обработчики известных параметризованных URI и добавить непроверенных кандидатов; без запуска внешних приложений"),
+    ToolDesc("capability_verify", "Проверяю глубокую ссылку…", "только по явному запросу пользователя: query JSON {capability,package,params,confirmed?}; запускает конкретный URI и при успехе помечает его verified"),
     ToolDesc("read_files", "Ищу файлы…", "недавние файлы: имя, размер, дата изменения"),
     ToolDesc("read_dirs", "Читаю папки…", "папки первого уровня в памяти устройства"),
     ToolDesc("read_dir", "Открываю папку…", "содержимое указанной папки (имя или путь — в query)"),
@@ -638,6 +640,7 @@ class MainActivity : ComponentActivity() {
                     AlertStore.ensurePresets(prefs)
                     alerts = AlertStore.load(prefs)
                     TelegramAlertScheduler.sync(applicationContext)
+                    withContext(Dispatchers.IO) { CapabilityDiscovery.syncInstalled(applicationContext) }
                 }
 
                 // приветствие дворецкого — один раз при первом запуске
@@ -2640,7 +2643,9 @@ class MainActivity : ComponentActivity() {
 - ask_confirm: одиночная проверка ВНЕ многошагового плана; текст подтверждения — в "query". После ответа получишь текст пользователя. В многошаговых планах ask_confirm не используй: подтверждения вставляет приложение.
 Остальные действия на устройстве:
 - open_app: открыть приложение; ОБЯЗАТЕЛЬНО точное имя приложения в "app" (если не уверен — сначала read_apps). Для конкретного пуша из read_pushes передай его id в "query"
-- open_capability: открыть приложение по функции; "query" — обычная формулировка (счётчик калорий, переводы, галерея, навигация, повтор заказа). Локальный роутер выберет deep link, главный экран или вернёт кандидатов для уточнения; при NotFound получишь список установленных приложений
+- open_capability: открыть приложение или глубокое действие; "query" — функция или JSON {"capability":"maps.search","params":{"query":"Красная площадь"}}. Для глубоких URI используй точный id и params; если вернул NeedsParams — запроси/подставь параметры. CONFIRM требует ask_confirm и повтор с confirmed=true. Непроверенные кандидаты открывают только главный экран
+- capability_scan: сканировать установленные приложения по известным шаблонам глубоких ссылок и добавить непроверенных кандидатов; без запуска приложений
+- capability_verify: только по ЯВНОЙ просьбе пользователя проверить конкретный deep link; "query" — JSON {"capability":"maps.search","package":"ru.yandex.yandexmaps","params":{"query":"Красная площадь"}}; для CONFIRM также ask_confirm и confirmed=true
 - capability_rule: запомнить предпочтение или исключение приложения для функции; "query" — JSON {"capability":"счётчик калорий","package":"метка или пакет","mode":"prefer|exclude|reset","alias":"необязательный новый alias"}
 - add_event: напоминание/встреча; "title" — суть, "when" — когда
 - navigate: маршрут; "address" — адрес или место
@@ -2741,7 +2746,9 @@ $mem
 - ask_confirm: одиночная проверка ВНЕ многошагового плана; текст подтверждения — в "query". После ответа получишь текст пользователя. В многошаговых планах ask_confirm не используй: подтверждения вставляет приложение.
 Остальные действия на устройстве:
 - open_app: открыть приложение; ОБЯЗАТЕЛЬНО точное имя приложения в "app" (если не уверен — сначала read_apps). Для конкретного пуша из read_pushes передай его id в "query"
-- open_capability: открыть приложение по функции; "query" — обычная формулировка (счётчик калорий, переводы, галерея, навигация, повтор заказа). Локальный роутер выберет deep link, главный экран или вернёт кандидатов для уточнения; при NotFound получишь список установленных приложений
+- open_capability: открыть приложение или глубокое действие; "query" — функция или JSON {"capability":"maps.search","params":{"query":"Красная площадь"}}. Для глубоких URI используй точный id и params; если вернул NeedsParams — запроси/подставь параметры. CONFIRM требует ask_confirm и повтор с confirmed=true. Непроверенные кандидаты открывают только главный экран
+- capability_scan: сканировать установленные приложения по известным шаблонам глубоких ссылок и добавить непроверенных кандидатов; без запуска приложений
+- capability_verify: только по ЯВНОЙ просьбе пользователя проверить конкретный deep link; "query" — JSON {"capability":"maps.search","package":"ru.yandex.yandexmaps","params":{"query":"Красная площадь"}}; для CONFIRM также ask_confirm и confirmed=true
 - capability_rule: запомнить предпочтение или исключение приложения для функции; "query" — JSON {"capability":"счётчик калорий","package":"метка или пакет","mode":"prefer|exclude|reset","alias":"необязательный новый alias"}
 - add_event: напоминание/встреча; "title" — суть, "when" — когда
 - navigate: маршрут; "address" — адрес или место
@@ -3369,14 +3376,29 @@ $mem
     /** Открытие приложения по функции через локальный capability-роутер. */
     private fun openCapability(query: String): String {
         if (query.isBlank()) return "Не понял, какую функцию открыть"
+        val spec = if (query.trim().startsWith("{")) runCatching { JSONObject(query) }.getOrNull() else null
+        val capabilityQuery = spec?.optString("capability")?.ifBlank { spec.optString("query") }
+            ?.takeIf { it.isNotBlank() } ?: query
+        val params = spec?.optJSONObject("params")?.let { o ->
+            buildMap<String, String> { o.keys().forEach { k -> put(k, o.optString(k)) } }
+        } ?: emptyMap()
+        val confirmed = spec?.optBoolean("confirmed", false) ?: false
         val catalog = CapabilityStore.loadCatalog(this)
         val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
         val rules = CapabilityStore.loadRules(prefs)
         val usageCounts = CapabilityUsage.counts(this, prefs)
         return when (val result = CapabilityRouter.resolve(
-            query, installedPackageSet(), catalog, rules, installedLabelPackages(), usageCounts
+            capabilityQuery, installedPackageSet(), catalog, rules, installedLabelPackages(), usageCounts, params
         )) {
             is CapabilityResolution.DeepLink -> {
+                if (result.risk == CapabilityRisk.CONFIRM) {
+                    val allowed = !watchMode && confirmed &&
+                        ActionConfirmation.consume("open_capability", result.uri)
+                    if (!allowed) {
+                        if (!watchMode) ActionConfirmation.prepare("open_capability", result.uri)
+                        return "Действие НЕ выполнено: ${result.id} требует подтверждения. Вызови ask_confirm с приложением и параметрами, затем повтори open_capability с confirmed=true."
+                    }
+                }
                 val launched = runCatching {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.uri))
                         .setPackage(result.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -3394,9 +3416,59 @@ $mem
                 val names = result.packages.map { labelForPackage(it) }.distinct()
                 "Нужно выбрать приложение для «${result.id}»: ${names.joinToString(", ")}. Уточни, какое использовать."
             }
+            is CapabilityResolution.NeedsParams ->
+                "Для «${result.id}» нужны параметры: ${result.missing.joinToString(", ")}. Повтори open_capability с JSON {capability,params:{...}}."
             is CapabilityResolution.NotFound ->
-                "Не нашёл приложение для «$query» в capability-каталоге. Выбери подходящее из списка установленных или честно скажи, что его нет:\n" + readAppsData()
+                "Не нашёл приложение для «$capabilityQuery» в capability-каталоге. Выбери подходящее из списка установленных или честно скажи, что его нет:\n" + readAppsData()
         }
+    }
+
+    private fun capabilityScanData(): String {
+        CapabilityDiscovery.syncInstalled(this)
+        val defs = CapabilityStore.loadDiscovered(this)
+        val targets = defs.flatMap { def -> def.targets.map { def.id to it } }
+        if (targets.isEmpty()) return "Новых обработчиков известных глубоких ссылок не найдено."
+        return "Кандидаты глубоких действий (${targets.size}). Они не запускаются до capability_verify:\n" +
+            targets.joinToString("\n") { (id, t) ->
+                "$id | ${labelForPackage(t.packageName)} | ${t.uriTemplate} | verified=${t.verified}"
+            }
+    }
+
+    private fun capabilityVerifyData(query: String): String {
+        val o = runCatching { JSONObject(query) }.getOrNull()
+            ?: return "Для capability_verify нужен JSON: capability, package, params; CONFIRM дополнительно требует confirmed=true."
+        val catalog = CapabilityStore.loadCatalog(this)
+        val id = o.optString("capability").let { raw ->
+            catalog.firstOrNull { it.id.equals(raw, true) }?.id
+                ?: CapabilityRouter.capabilityId(raw, catalog)
+        } ?: return "Неизвестная capability."
+        val def = catalog.first { it.id == id }
+        val pkg = o.optString("package")
+        val candidates = def.targets.filter { it.packageName == pkg && !it.uriTemplate.isNullOrBlank() }
+        val target = candidates.singleOrNull()
+            ?: return "Укажи точный package из catalog; для ${def.id} подходящих целей: ${candidates.size}."
+        if (target.risk == CapabilityRisk.IRREVERSIBLE) return "Необратимые действия не проверяются агентом."
+        val params = o.optJSONObject("params")?.let { p ->
+            buildMap<String, String> { p.keys().forEach { k -> put(k, p.optString(k)) } }
+        } ?: emptyMap()
+        val missing = CapabilityRouter.missingParams(target, params)
+        if (missing.isNotEmpty()) return "Не хватает параметров: ${missing.joinToString(", ")}."
+        val uri = CapabilityRouter.renderUri(target, params) ?: return "Не удалось сформировать URI."
+        if (target.risk == CapabilityRisk.CONFIRM) {
+            val allowed = !watchMode && o.optBoolean("confirmed", false) &&
+                ActionConfirmation.consume("capability_verify", uri)
+            if (!allowed) {
+                if (!watchMode) ActionConfirmation.prepare("capability_verify", uri)
+                return "Проверка НЕ запущена: действие CONFIRM. Вызови ask_confirm, затем повтори capability_verify с confirmed=true."
+            }
+        }
+        return runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+                .setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            CapabilityDiscovery.markVerified(this, id, target)
+            CapabilityUsage.recordLaunch(getSharedPreferences(Prefs.NAME, MODE_PRIVATE), pkg)
+            "Запуск выполнен: ${labelForPackage(pkg)}. Кандидат $id помечен verified после явной пользовательской проверки."
+        }.getOrElse { "Запуск не выполнен: ${it.message ?: it.javaClass.simpleName}" }
     }
 
     /** Пользовательские prefer/exclude/reset правила поверх каталога. */
@@ -4668,6 +4740,8 @@ $mem
         "tg_send_file" -> telegramSendFileData(a.query ?: "")
         "read_apps"   -> readAppsData()
         "open_capability" -> openCapability(a.query ?: "")
+        "capability_scan" -> capabilityScanData()
+        "capability_verify" -> capabilityVerifyData(a.query ?: "")
         "read_files"  -> readFilesData(onFiles)
         "read_dirs"   -> readDirsData(onFiles)
         "read_dir"    -> readDirData(a.query ?: "", onFiles)

@@ -1,0 +1,199 @@
+[
+  {
+    "id": "maps.search",
+    "aliases": ["найди на карте", "покажи на карте", "поиск места на карте"],
+    "targets": [
+      {"package": "ru.yandex.yandexmaps", "uriTemplate": "yandexmaps://maps.yandex.ru/?text={query}", "params": [{"name": "query"}], "verified": false},
+      {"package": "com.google.android.apps.maps", "uriTemplate": "geo:0,0?q={query}", "params": [{"name": "query"}], "verified": false}
+    ]
+  },
+  {
+    "id": "maps.point",
+    "aliases": ["покажи точку на карте", "открой координаты", "точка по координатам"],
+    "targets": [
+      {"package": "ru.yandex.yandexmaps", "uriTemplate": "yandexmaps://maps.yandex.ru/?ll={lon},{lat}&z=12", "params": [{"name": "lon", "encode": false}, {"name": "lat", "encode": false}], "verified": false},
+      {"package": "com.google.android.apps.maps", "uriTemplate": "geo:{lat},{lon}?q={lat},{lon}", "params": [{"name": "lat", "encode": false}, {"name": "lon", "encode": false}], "verified": false}
+    ]
+  },
+  {
+    "id": "maps.route",
+    "aliases": ["построй маршрут на карте", "маршрут по координатам"],
+    "targets": [
+      {"package": "ru.yandex.yandexmaps", "uriTemplate": "yandexmaps://maps.yandex.ru/?rtext={from}~{to}&rtt=auto", "params": [{"name": "from", "encode": false}, {"name": "to", "encode": false}], "verified": false},
+      {"package": "com.google.android.apps.maps", "uriTemplate": "google.navigation:q={to}&mode=d", "params": [{"name": "to", "encode": false}], "verified": false}
+    ]
+  },
+  {
+    "id": "shop.product",
+    "aliases": ["открой товар озон", "карточка товара озон", "товар по sku"],
+    "targets": [
+      {"package": "ru.ozon.app.android", "uriTemplate": "https://www.ozon.ru/product/{sku}/", "params": [{"name": "sku", "encode": false}], "verified": false}
+    ]
+  },
+  {
+    "id": "shop.search",
+    "aliases": ["найди товар", "поиск товара", "найди на озон", "найди на авито"],
+    "targets": [
+      {"package": "ru.ozon.app.android", "uriTemplate": "https://www.ozon.ru/search/?text={query}&from_global=true", "params": [{"name": "query"}], "verified": false},
+      {"package": "com.avito.android", "uriTemplate": "https://www.avito.ru/all?q={query}", "params": [{"name": "query"}], "verified": false}
+    ]
+  },
+  {
+    "id": "video.watch",
+    "aliases": ["открой видео по id", "посмотри видео", "открой ролик"],
+    "targets": [
+      {"package": "com.google.android.youtube", "uriTemplate": "vnd.youtube:{videoId}", "params": [{"name": "videoId", "encode": false}], "verified": false},
+      {"package": "com.vk.vkvideo", "uriTemplate": "https://vk.com/video{ownerId}_{videoId}", "params": [{"name": "ownerId", "encode": false}, {"name": "videoId", "encode": false}], "verified": false}
+    ]
+  },
+  {
+    "id": "video.search",
+    "aliases": ["найди видео", "поиск на youtube", "поиск ролика"],
+    "targets": [
+      {"package": "com.google.android.youtube", "uriTemplate": "https://www.youtube.com/results?search_query={query}", "params": [{"name": "query"}], "verified": false}
+    ]
+  },
+  {
+    "id": "music.track",
+    "aliases": ["открой трек в яндекс музыке", "трек по id"],
+    "targets": [
+      {"package": "ru.yandex.music", "uriTemplate": "https://music.yandex.ru/album/{albumId}/track/{trackId}", "params": [{"name": "albumId", "encode": false}, {"name": "trackId", "encode": false}], "verified": false}
+    ]
+  },
+  {
+    "id": "music.search",
+    "aliases": ["найди музыку", "поиск в яндекс музыке", "найди трек"],
+    "targets": [
+      {"package": "ru.yandex.music", "uriTemplate": "https://music.yandex.ru/search?text={query}", "params": [{"name": "query"}], "verified": false}
+    ]
+  },
+  {
+    "id": "telegram.open",
+    "aliases": ["открой телеграм чат", "открой телеграм канал", "открой username в telegram"],
+    "targets": [
+      {"package": "org.telegram.messenger", "uriTemplate": "tg://resolve?domain={username}", "params": [{"name": "username", "encode": false}], "verified": false}
+    ]
+  },
+  {
+    "id": "telegram.post",
+    "aliases": ["открой пост телеграм", "сообщение канала telegram"],
+    "targets": [
+      {"package": "org.telegram.messenger", "uriTemplate": "tg://resolve?domain={username}&post={messageId}", "params": [{"name": "username", "encode": false}, {"name": "messageId", "encode": false}], "verified": false}
+    ]
+  },
+  {
+    "id": "telegram.draft",
+    "aliases": ["черновик сообщения телеграм", "открой чат с текстом"],
+    "targets": [
+      {"package": "org.telegram.messenger", "uriTemplate": "tg://resolve?domain={username}&text={text}", "params": [{"name": "username", "encode": false}, {"name": "text"}], "risk": "CONFIRM", "verified": false}
+    ]
+  },
+  {
+    "id": "max.open",
+    "aliases": ["открой max чат", "открой канал max"],
+    "targets": [
+      {"package": "ru.oneme.app", "uriTemplate": "https://max.ru/{username}", "params": [{"name": "username", "encode": false}], "verified": false}
+    ]
+  },
+  {
+    "id": "social.blog",
+    "aliases": ["открой блог tumblr", "блог по имени"],
+    "targets": [
+      {"package": "com.tumblr", "uriTemplate": "tumblr://x-callback-url/blog?blogName={blogName}", "params": [{"name": "blogName"}], "verified": false}
+    ]
+  },
+  {
+    "id": "social.post",
+    "aliases": ["открой пост tumblr", "пост в блоге tumblr"],
+    "targets": [
+      {"package": "com.tumblr", "uriTemplate": "tumblr://x-callback-url/blog?blogName={blogName}&postID={postId}", "params": [{"name": "blogName"}, {"name": "postId", "encode": false}], "verified": false}
+    ]
+  },
+  {
+    "id": "store.details",
+    "aliases": ["страница приложения в play market", "открой приложение в маркете"],
+    "targets": [
+      {"package": "com.android.vending", "uriTemplate": "market://details?id={packageName}", "params": [{"name": "packageName", "encode": false}], "verified": false}
+    ]
+  },
+  {
+    "id": "store.search",
+    "aliases": ["поиск приложения в play market", "найди приложение в маркете"],
+    "targets": [
+      {"package": "com.android.vending", "uriTemplate": "market://search?q={query}", "params": [{"name": "query"}], "verified": false}
+    ]
+  },
+  {
+    "id": "store.huawei",
+    "aliases": ["страница приложения appgallery", "открой приложение в appgallery"],
+    "targets": [
+      {"package": "com.huawei.appmarket", "uriTemplate": "hiapplink://com.huawei.appmarket?appId={appId}&detailType=0&callType=AGDLINK", "params": [{"name": "appId", "encode": false}], "verified": false}
+    ]
+  },
+  {
+    "id": "browser.search",
+    "aliases": ["поиск в браузере", "найди в браузере"],
+    "targets": [
+      {"package": "com.yandex.browser", "uriTemplate": "https://yandex.ru/search/?text={query}", "params": [{"name": "query"}], "verified": false},
+      {"package": "com.android.chrome", "uriTemplate": "https://www.google.com/search?q={query}", "params": [{"name": "query"}], "verified": false}
+    ]
+  },
+  {
+    "id": "mail.compose",
+    "aliases": ["новое письмо с текстом", "черновик письма"],
+    "targets": [
+      {"package": "com.google.android.gm", "uriTemplate": "mailto:{to}?subject={subject}&body={body}", "params": [{"name": "to", "encode": false}, {"name": "subject", "required": false, "default": ""}, {"name": "body", "required": false, "default": ""}], "risk": "CONFIRM", "verified": false},
+      {"package": "ru.yandex.mail", "uriTemplate": "mailto:{to}?subject={subject}&body={body}", "params": [{"name": "to", "encode": false}, {"name": "subject", "required": false, "default": ""}, {"name": "body", "required": false, "default": ""}], "risk": "CONFIRM", "verified": false}
+    ]
+  },
+  {
+    "id": "sms.compose",
+    "aliases": ["новое sms с текстом", "черновик смс"],
+    "targets": [
+      {"package": "com.android.mms", "uriTemplate": "smsto:{number}?body={text}", "params": [{"name": "number", "encode": false}, {"name": "text", "required": false, "default": ""}], "risk": "CONFIRM", "verified": false}
+    ]
+  },
+  {
+    "id": "phone.dial",
+    "aliases": ["набрать номер", "открыть номер в звонилке"],
+    "targets": [
+      {"package": "com.android.contacts", "uriTemplate": "tel:{number}", "params": [{"name": "number", "encode": false}], "risk": "CONFIRM", "verified": false}
+    ]
+  },
+  {
+    "id": "taxi.order",
+    "aliases": ["заказ такси с маршрутом", "яндекс go с маршрутом"],
+    "targets": [
+      {"package": "ru.yandex.taxi", "uriTemplate": "https://taxi.yandex.ru/?gfrom={from}&gto={to}", "params": [{"name": "from", "encode": false}, {"name": "to", "encode": false}], "risk": "CONFIRM", "verified": false}
+    ]
+  },
+  {
+    "id": "network.openvpn_import",
+    "aliases": ["импорт openvpn профиля", "добавить openvpn конфигурацию"],
+    "targets": [
+      {"package": "net.openvpn.openvpn", "uriTemplate": "openvpn://import-profile/{url}", "params": [{"name": "url", "encode": false}], "risk": "CONFIRM", "verified": false}
+    ]
+  },
+  {
+    "id": "network.adguard_dns",
+    "aliases": ["добавить dns сервер adguard", "импорт dns подписки"],
+    "targets": [
+      {"package": "com.adguard.android.contentblocker", "uriTemplate": "sdns://{stamp}", "params": [{"name": "stamp", "encode": false}], "risk": "CONFIRM", "verified": false}
+    ]
+  },
+  {
+    "id": "security.otp_import",
+    "aliases": ["добавить otp ключ", "импорт totp ключа"],
+    "targets": [
+      {"package": "com.google.android.apps.authenticator2", "uriTemplate": "otpauth://totp/{issuer}:{account}?secret={secret}&issuer={issuer}", "params": [{"name": "issuer"}, {"name": "account"}, {"name": "secret", "encode": false}], "risk": "CONFIRM", "verified": false},
+      {"package": "ru.yandex.key", "uriTemplate": "otpauth://totp/{issuer}:{account}?secret={secret}&issuer={issuer}", "params": [{"name": "issuer"}, {"name": "account"}, {"name": "secret", "encode": false}], "risk": "CONFIRM", "verified": false}
+    ]
+  },
+  {
+    "id": "mesh.channel_import",
+    "aliases": ["импорт канала meshtastic", "добавить meshtastic канал"],
+    "targets": [
+      {"package": "com.geeksville.mesh", "uriTemplate": "https://meshtastic.org/e/#{channelSet}", "params": [{"name": "channelSet", "encode": false}], "risk": "CONFIRM", "verified": false}
+    ]
+  }
+]
