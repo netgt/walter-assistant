@@ -90,4 +90,69 @@ class CapabilityRouterTest {
         assertTrue(CapabilityRouter.resolve("калории", emptySet(), catalog)
             is CapabilityResolution.NotFound)
     }
+
+    @Test
+    fun parameterizedDeepLinkIsRenderedAndEncoded() {
+        val deep = CapabilityRouter.parseCatalog(
+            """[{"id":"maps.search","aliases":["найди на карте"],"targets":[{"package":"maps.one","uriTemplate":"app://search?text={query}","params":[{"name":"query"}],"verified":true}]}]"""
+        )
+        val result = CapabilityRouter.resolve(
+            "maps.search", setOf("maps.one"), deep,
+            params = mapOf("query" to "Красная площадь")
+        )
+        assertEquals(
+            CapabilityResolution.DeepLink("maps.search", "maps.one", "app://search?text=%D0%9A%D1%80%D0%B0%D1%81%D0%BD%D0%B0%D1%8F%20%D0%BF%D0%BB%D0%BE%D1%89%D0%B0%D0%B4%D1%8C"),
+            result
+        )
+    }
+
+    @Test
+    fun missingParamsNeverLaunchesPartialUri() {
+        val deep = CapabilityRouter.parseCatalog(
+            """[{"id":"maps.point","aliases":["точка"],"targets":[{"package":"maps.one","uriTemplate":"app://point/{lat}/{lon}","params":[{"name":"lat","encode":false},{"name":"lon","encode":false}],"verified":true}]}]"""
+        )
+        val result = CapabilityRouter.resolve("точка", setOf("maps.one"), deep)
+        assertEquals(CapabilityResolution.NeedsParams("maps.point", listOf("lat", "lon")), result)
+    }
+
+    @Test
+    fun optionalParamsUseDefaults() {
+        val target = CapabilityTarget(
+            packageName = "mail.one",
+            uriTemplate = "mailto:{to}?subject={subject}&body={body}",
+            params = listOf(
+                CapabilityParam("to", encode = false),
+                CapabilityParam("subject", required = false, default = ""),
+                CapabilityParam("body", required = false, default = "")
+            ),
+            verified = true
+        )
+        assertEquals("mailto:a@b.ru?subject=&body=", CapabilityRouter.renderUri(target, mapOf("to" to "a@b.ru")))
+    }
+
+    @Test
+    fun unverifiedAndIrreversibleTargetsFallBackToMainApp() {
+        val unverified = CapabilityDef("x", listOf("x"), listOf(
+            CapabilityTarget(packageName = "app.one", uriTemplate = "app://x/{q}", params = listOf(CapabilityParam("q")), verified = false)
+        ))
+        assertEquals(
+            CapabilityResolution.MainApp("x", "app.one"),
+            CapabilityRouter.resolve("x", setOf("app.one"), listOf(unverified), params = mapOf("q" to "1"))
+        )
+        val dangerous = unverified.copy(targets = listOf(unverified.targets.single().copy(verified = true, risk = CapabilityRisk.IRREVERSIBLE)))
+        assertEquals(
+            CapabilityResolution.MainApp("x", "app.one"),
+            CapabilityRouter.resolve("x", setOf("app.one"), listOf(dangerous), params = mapOf("q" to "1"))
+        )
+    }
+
+    @Test
+    fun verifiedDiscoveredOverrideWinsMerge() {
+        val base = CapabilityDef("maps.search", listOf("карта"), listOf(
+            CapabilityTarget(packageName = "maps.one", uriTemplate = "app://{q}", verified = false)
+        ))
+        val verified = base.copy(targets = listOf(base.targets.single().copy(verified = true, source = "verified")))
+        val merged = CapabilityStore.merge(listOf(base), listOf(verified))
+        assertTrue(merged.single().targets.single().verified)
+    }
 }
