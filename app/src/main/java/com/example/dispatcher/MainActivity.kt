@@ -178,6 +178,7 @@ private val READ_TOOLS = listOf(
     ToolDesc("open_capability", "Открываю по функции…", "открыть приложение или глубокое действие; query — функция или JSON {capability,params:{...},confirmed?}; только verified URI запускаются, CONFIRM требует текстового подтверждения"),
     ToolDesc("capability_scan", "Сканирую глубокие ссылки…", "обнаружить обработчики известных параметризованных URI и добавить непроверенных кандидатов; без запуска внешних приложений"),
     ToolDesc("capability_verify", "Проверяю глубокую ссылку…", "только по явному запросу пользователя: query JSON {capability,package,params,confirmed?}; запускает конкретный URI и при успехе помечает его verified"),
+    ToolDesc("capability_list", "Показываю capabilities…", "полный объединённый каталог capabilities; query — all (по умолчанию), verified, discovered, open или confirm"),
     ToolDesc("read_files", "Ищу файлы…", "недавние файлы: имя, размер, дата изменения"),
     ToolDesc("read_dirs", "Читаю папки…", "папки первого уровня в памяти устройства"),
     ToolDesc("read_dir", "Открываю папку…", "содержимое указанной папки (имя или путь — в query)"),
@@ -2646,6 +2647,7 @@ class MainActivity : ComponentActivity() {
 - open_capability: открыть приложение или глубокое действие; "query" — функция или JSON {"capability":"maps.search","params":{"query":"Красная площадь"}}. Для глубоких URI используй точный id и params; если вернул NeedsParams — запроси/подставь параметры. CONFIRM требует ask_confirm и повтор с confirmed=true. Непроверенные кандидаты открывают только главный экран
 - capability_scan: сканировать установленные приложения по известным шаблонам глубоких ссылок и добавить непроверенных кандидатов; без запуска приложений
 - capability_verify: только по ЯВНОЙ просьбе пользователя проверить конкретный deep link; "query" — JSON {"capability":"maps.search","package":"ru.yandex.yandexmaps","params":{"query":"Красная площадь"}}; для CONFIRM также ask_confirm и confirmed=true
+- capability_list: показать ПОЛНЫЙ объединённый capability-каталог (старые + deep-actions + discovered); "query" — all (по умолчанию), verified, discovered, open или confirm; верни данные целиком без сокращений
 - capability_rule: запомнить предпочтение или исключение приложения для функции; "query" — JSON {"capability":"счётчик калорий","package":"метка или пакет","mode":"prefer|exclude|reset","alias":"необязательный новый alias"}
 - add_event: напоминание/встреча; "title" — суть, "when" — когда
 - navigate: маршрут; "address" — адрес или место
@@ -2749,6 +2751,7 @@ $mem
 - open_capability: открыть приложение или глубокое действие; "query" — функция или JSON {"capability":"maps.search","params":{"query":"Красная площадь"}}. Для глубоких URI используй точный id и params; если вернул NeedsParams — запроси/подставь параметры. CONFIRM требует ask_confirm и повтор с confirmed=true. Непроверенные кандидаты открывают только главный экран
 - capability_scan: сканировать установленные приложения по известным шаблонам глубоких ссылок и добавить непроверенных кандидатов; без запуска приложений
 - capability_verify: только по ЯВНОЙ просьбе пользователя проверить конкретный deep link; "query" — JSON {"capability":"maps.search","package":"ru.yandex.yandexmaps","params":{"query":"Красная площадь"}}; для CONFIRM также ask_confirm и confirmed=true
+- capability_list: показать ПОЛНЫЙ объединённый capability-каталог (старые + deep-actions + discovered); "query" — all (по умолчанию), verified, discovered, open или confirm; верни данные целиком без сокращений
 - capability_rule: запомнить предпочтение или исключение приложения для функции; "query" — JSON {"capability":"счётчик калорий","package":"метка или пакет","mode":"prefer|exclude|reset","alias":"необязательный новый alias"}
 - add_event: напоминание/встреча; "title" — суть, "when" — когда
 - navigate: маршрут; "address" — адрес или место
@@ -3176,6 +3179,7 @@ $mem
                     action.action in setOf("read_file", "disk_read", "read_system_prompt", "search_history") -> raw.take(24000)
                     action.action in setOf("disk_list", "disk_files") -> raw.take(12000)
                     action.action == "fetch_browser" -> raw.take(100000)
+                    action.action == "capability_list" -> raw.take(60000)
                     action.action == "tg_history" -> raw.take(60000)
                     action.action == "tg_chats" -> raw.take(16000)
                     else -> raw.take(6000)
@@ -3259,7 +3263,7 @@ $mem
                 " Список файлов уже показан пользователю карточками — в reply не переписывай его, дай только краткую сводку (1-2 строки)."
             action in EVENT_LIST_ACTIONS ->
                 " Список уже показан пользователю карточками (с ветками ответов) — в reply не переписывай его, дай только краткую сводку (1-2 строки); если это анализ трат — только аналитику."
-            action == "alert_list" ->
+            action == "alert_list" || action == "capability_list" ->
                 " В reply верни текст ДАННЫХ ПОЛНОСТЬЮ КАК ЕСТЬ, без переписывания, вступлений и сокращений."
             action == "write_file" || action == "create_file" || action == "disk_download" ->
                 " В reply кратко (1-2 строки) подтверди, что именно сделано."
@@ -3433,6 +3437,9 @@ $mem
                 "$id | ${labelForPackage(t.packageName)} | ${t.uriTemplate} | verified=${t.verified}"
             }
     }
+
+    private fun capabilityListData(query: String): String =
+        CapabilityList.format(CapabilityStore.loadCatalog(this), query)
 
     private fun capabilityVerifyData(query: String): String {
         val o = runCatching { JSONObject(query) }.getOrNull()
@@ -4741,6 +4748,7 @@ $mem
         "read_apps"   -> readAppsData()
         "open_capability" -> openCapability(a.query ?: "")
         "capability_scan" -> capabilityScanData()
+        "capability_list" -> capabilityListData(a.query ?: "all")
         "capability_verify" -> capabilityVerifyData(a.query ?: "")
         "read_files"  -> readFilesData(onFiles)
         "read_dirs"   -> readDirsData(onFiles)
