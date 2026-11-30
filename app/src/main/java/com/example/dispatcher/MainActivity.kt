@@ -604,6 +604,48 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 var input by remember { mutableStateOf("") }
+                var voiceStage by remember { mutableStateOf(VoiceInputController.State.IDLE) }
+                var voiceBaseInput by remember { mutableStateOf("") }
+                lateinit var voiceController: VoiceInputController
+                val voicePermissionLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if (granted) voiceController.startAfterPermission()
+                    else {
+                        voiceStage = VoiceInputController.State.IDLE
+                        Toast.makeText(ctx, VoiceText.errorMessage(9), Toast.LENGTH_SHORT).show()
+                    }
+                }
+                voiceController = remember {
+                    VoiceInputController(ctx, object : VoiceInputController.Callbacks {
+                        override fun onNeedPermission() {
+                            voicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                        override fun onState(state: VoiceInputController.State) {
+                            voiceStage = state
+                        }
+                        override fun onPartial(text: String) {
+                            input = VoiceText.merge(voiceBaseInput, text)
+                        }
+                        override fun onResult(text: String) {
+                            input = VoiceText.merge(voiceBaseInput, text)
+                        }
+                        override fun onError(message: String) {
+                            input = voiceBaseInput
+                            Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
+                        }
+                    })
+                }
+                DisposableEffect(Unit) {
+                    onDispose { voiceController.destroy() }
+                }
+                fun startVoiceInput() {
+                    voiceBaseInput = input
+                    voiceController.start()
+                }
+                fun finishVoiceInput() {
+                    voiceController.finish()
+                }
                 var lastUser by remember { mutableStateOf(prefs.getString(Prefs.KEY_LAST, "") ?: "") }
                 val messages = remember {
                     mutableStateListOf<Msg>().apply {
@@ -2380,6 +2422,14 @@ class MainActivity : ComponentActivity() {
                         onSend = { send(input) },
                         running = runningJobs.isNotEmpty(),
                         onStop = { stopRunningTasks() },
+                        voiceActive = voiceStage != VoiceInputController.State.IDLE,
+                        voiceHint = when (voiceStage) {
+                            VoiceInputController.State.LISTENING -> "Слушаю…"
+                            VoiceInputController.State.PROCESSING -> "Распознаю…"
+                            VoiceInputController.State.IDLE -> null
+                        },
+                        onVoiceStart = { startVoiceInput() },
+                        onVoiceFinish = { finishVoiceInput() },
                         launcherMode = isLauncherMode,
                         menuOpen = menuOpen,
                         onToggleMenu = { menuOpen = !menuOpen },
@@ -5471,14 +5521,41 @@ private fun RoundIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     containerColor: Color = DsBlue,
+    onLongPressStart: (() -> Unit)? = null,
+    onLongPressFinish: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
+    val interaction = if (onLongPressStart == null) {
+        Modifier.clickable(enabled = enabled, onClick = onClick)
+    } else {
+        Modifier.pointerInput(enabled, onLongPressStart) {
+            var longStarted = false
+            detectTapGestures(
+                onTap = { if (enabled && !longStarted) onClick() },
+                onLongPress = {
+                    // Голосовой ввод доступен и при пустом поле: disabled касается только обычной отправки.
+                    if (enabled || onLongPressStart != null) {
+                        longStarted = true
+                        onLongPressStart()
+                    }
+                },
+                onPress = {
+                    longStarted = false
+                    tryAwaitRelease()
+                    if (longStarted) {
+                        onLongPressFinish?.invoke()
+                        longStarted = false
+                    }
+                }
+            )
+        }
+    }
     Box(
         modifier
             .size(40.dp)
             .clip(CircleShape)
             .background(if (enabled) containerColor else DsSendDisabled)
-            .clickable(enabled = enabled, onClick = onClick),
+            .then(interaction),
         contentAlignment = Alignment.Center
     ) {
         Image(
@@ -5759,6 +5836,10 @@ private fun InputBar(
     onSend: () -> Unit,
     running: Boolean,
     onStop: () -> Unit,
+    voiceActive: Boolean,
+    voiceHint: String?,
+    onVoiceStart: () -> Unit,
+    onVoiceFinish: () -> Unit,
     launcherMode: Boolean,
     menuOpen: Boolean,
     onToggleMenu: () -> Unit,
@@ -5828,7 +5909,7 @@ private fun InputBar(
                         ) {
                             if (input.isEmpty()) {
                                 Text(
-                                    if (activeLabel != null) "Ответить…" else "Спроси меня…",
+                                    voiceHint ?: if (activeLabel != null) "Ответить…" else "Спроси меня…",
                                     color = DsHint,
                                     fontSize = 14.sp,
                                     fontFamily = Mono
@@ -5841,8 +5922,17 @@ private fun InputBar(
                 Spacer(Modifier.width(6.dp))
                 if (running) {
                     RoundIconButton(R.drawable.ic_stop, "Остановить", containerColor = DsText, onClick = onStop)
+                } else if (voiceActive) {
+                    RoundIconButton(R.drawable.ic_stop, "Завершить запись", containerColor = DsText, onClick = onVoiceFinish)
                 } else {
-                    RoundIconButton(R.drawable.ic_send, "Отправить", enabled = input.isNotBlank(), onClick = onSend)
+                    RoundIconButton(
+                        R.drawable.ic_send,
+                        "Отправить; удерживать для голосового ввода",
+                        enabled = input.isNotBlank(),
+                        onLongPressStart = onVoiceStart,
+                        onLongPressFinish = onVoiceFinish,
+                        onClick = onSend
+                    )
                 }
                 Spacer(Modifier.width(6.dp))
                 if (launcherMode) {
