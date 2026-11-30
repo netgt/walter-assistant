@@ -179,6 +179,7 @@ private val READ_TOOLS = listOf(
     ToolDesc("finance_learn", "Запоминаю правило SMS…", "обучение парсингу банковской SMS на примере пользователя; query JSON: sender, sample, signature и поля amount/balance/category/card/merchant/operation с after/before или фиксированным значением"),
     ToolDesc("finance_rules", "Показываю правила SMS…", "список пользовательских правил парсинга банковских SMS; query пусто — список, 'delete ID' — удалить правило, 'reset' — удалить все"),
     ToolDesc("read_pushes", "Читаю уведомления…", "последние уведомления: источник, заголовок, текст; query — необязательный фильтр по источнику/тексту, «Walter» — только алерты Walter"),
+    ToolDesc("event_filter", "Настраиваю фильтр событий…", "пользовательские фильтры пушей/SMS: query JSON {mode:add,app,show:[примеры],hide:[примеры]}; list/reset/log/delete; скрывает только карточку в чате Walter, системный пуш не трогает"),
     ToolDesc("read_apps", "Смотрю установленные приложения…", "список установленных приложений"),
     ToolDesc("open_capability", "Открываю по функции…", "открыть приложение или глубокое действие; query — функция или JSON {capability,params:{...},confirmed?}; только verified URI запускаются, CONFIRM требует текстового подтверждения"),
     ToolDesc("capability_scan", "Сканирую глубокие ссылки…", "обнаружить обработчики известных параметризованных URI и добавить непроверенных кандидатов; без запуска внешних приложений"),
@@ -440,6 +441,13 @@ class MainActivity : ComponentActivity() {
                 pendingE2e.value = text
             }
         }
+        val filter64 = intent.getStringExtra("e2e_filter_b64")
+        if (filter64 != null && BuildConfig.DEBUG) {
+            intent.removeExtra("e2e_filter_b64")
+            pendingFilterE2e.value = runCatching {
+                String(android.util.Base64.decode(filter64, android.util.Base64.DEFAULT), Charsets.UTF_8)
+            }.getOrDefault("")
+        }
         val watch64 = intent.getStringExtra("e2e_watch_b64")
         if (watch64 != null && BuildConfig.DEBUG) {
             DebugLog.log("e2e-watch", "intent получен")
@@ -463,6 +471,7 @@ class MainActivity : ComponentActivity() {
     private val eventDrainTick = androidx.compose.runtime.mutableStateOf(0)
 
     private val pendingE2e = androidx.compose.runtime.mutableStateOf<String?>(null)
+    private val pendingFilterE2e = androidx.compose.runtime.mutableStateOf<String?>(null)
     // Фактическая высота клавиатуры из нативных WindowInsets (не зависит от Compose-инсетов).
     private val imeInsetBottomPx = androidx.compose.runtime.mutableStateOf(0)
 
@@ -1898,6 +1907,28 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                // e2e (DEBUG): пуш через боевой путь EventHub с фильтром; source|title|text|pkg
+                var e2eFilter by pendingFilterE2e
+                LaunchedEffect(e2eFilter) {
+                    val raw = e2eFilter ?: return@LaunchedEffect
+                    delay(600)
+                    val parts = raw.split('|', limit = 4)
+                    if (parts.size >= 3) {
+                        EventHub.post(
+                            EventInfo(
+                                "push",
+                                parts[0].trim(),
+                                parts[1].trim(),
+                                parts[2].trim(),
+                                System.currentTimeMillis(),
+                                pkg = parts.getOrNull(3)?.trim()?.takeIf { it.isNotBlank() }
+                            ),
+                            this@MainActivity
+                        )
+                        DebugLog.log("event-filter-e2e", "posted: ${parts[0]}: ${parts[1].take(60)}")
+                    }
+                    e2eFilter = null
+                }
                 // e2e (DEBUG): план внутри ветки тестового пуша
                 LaunchedEffect(Unit) {
                     val b64 = intent.getStringExtra("e2e_thread_b64")
@@ -2671,6 +2702,7 @@ class MainActivity : ComponentActivity() {
 - finance_learn: обучение парсингу SMS на примере пользователя. Когда пользователь показывает SMS и объясняет поля, сформируй JSON {"sender":"...","sample":"полный текст SMS","signature":"обязательная подстрока формата","amount":{"after":"якорь перед суммой","before":"якорь после суммы"},"balance":{"after":"...","before":"..."},"category":"фиксированная категория","card":{"after":"*","before":"."},"operation":"purchase"}. after/before — подстроки вокруг значения. Вызови finance_learn и по его проверке сообщи, какие поля извлечены; не выдумывай правила для других банков.
 - finance_rules: список пользовательских правил SMS; "query" — пусто для списка, "delete <id>" для удаления, "reset" для удаления всех
 - read_pushes: последние уведомления; "query" — необязательный фильтр по источнику/заголовку/тексту; "Walter" — только собственные алерты Walter (kind=watch). Для переписки с Walter в чате используй search_history, а не read_sms
+- event_filter: пользовательские фильтры входящих событий. "query" — JSON {"mode":"add","app":"метка или пакет приложения","show":["покупка","кэшбэк"],"hide":["предложение кредита","страховка"],"confirmed":true}; режимы list (показать правила), log (показать скрытые события), reset (убрать правила приложения; без app — все), delete (как reset). Скрытие действует ТОЛЬКО на чат Walter — системный пуш остаётся. Когда пользователь говорит «не хочу получать X от приложения Y» или «считай Z мусором» — вызывай add с примерами типов в hide и show; неопределённое показывается
 - read_apps: список установленных приложений
 - read_files: недавние файлы
 - read_dirs: список папок в памяти
@@ -2779,6 +2811,7 @@ $mem
 - finance_learn: обучение парсингу SMS на примере пользователя. Когда пользователь показывает SMS и объясняет поля, сформируй JSON {"sender":"...","sample":"полный текст SMS","signature":"обязательная подстрока формата","amount":{"after":"якорь перед суммой","before":"якорь после суммы"},"balance":{"after":"...","before":"..."},"category":"фиксированная категория","card":{"after":"*","before":"."},"operation":"purchase"}. after/before — подстроки вокруг значения. Вызови finance_learn и по его проверке сообщи, какие поля извлечены; не выдумывай правила для других банков.
 - finance_rules: список пользовательских правил SMS; "query" — пусто для списка, "delete <id>" для удаления, "reset" для удаления всех
 - read_pushes: последние уведомления; "query" — необязательный фильтр по источнику/заголовку/тексту; "Walter" — только собственные алерты Walter (kind=watch). Для переписки с Walter в чате используй search_history, а не read_sms
+- event_filter: пользовательские фильтры входящих событий. "query" — JSON {"mode":"add","app":"метка или пакет приложения","show":["покупка","кэшбэк"],"hide":["предложение кредита","страховка"],"confirmed":true}; режимы list (показать правила), log (показать скрытые события), reset (убрать правила приложения; без app — все), delete (как reset). Скрытие действует ТОЛЬКО на чат Walter — системный пуш остаётся. Когда пользователь говорит «не хочу получать X от приложения Y» или «считай Z мусором» — вызывай add с примерами типов в hide и show; неопределённое показывается
 - read_apps: список установленных приложений
 - read_files: недавние файлы
 - read_dirs: список папок в памяти
@@ -3264,6 +3297,7 @@ $mem
                 }
                 val data = when {
                     action.action in setOf("read_file", "ocr_image", "doc_sections", "doc_diff") -> raw.take(60000)
+                    action.action == "event_filter" -> raw.take(30000)
                     action.action in setOf("disk_read", "read_system_prompt", "search_history") -> raw.take(24000)
                     action.action in setOf("disk_list", "disk_files") -> raw.take(12000)
                     action.action == "fetch_browser" -> raw.take(100000)
@@ -3816,6 +3850,55 @@ $mem
                 listOf(it.title, it.text).filter { x -> x.isNotBlank() }.joinToString(" — ").take(160)
         }
     }
+
+    /** Пользовательские фильтры пушей/SMS: правила, скрытые события, сброс. */
+    private fun eventFilterData(query: String): String {
+        val o = runCatching { JSONObject(query) }.getOrNull()
+            ?: return "Для event_filter нужен JSON: mode=add с app/show/hide, либо mode=list|log|reset|delete."
+        val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+        val mode = o.optString("mode", "list").trim().lowercase()
+        when (mode) {
+            "list" -> return EventFilterStore.format(EventFilterStore.load(prefs))
+            "log" -> return EventFilterLog.format(EventHub.drain(this, includeFiltered = true))
+            "add" -> {
+                val app = o.optString("app").trim()
+                val show = o.optJSONArray("show").toStringList()
+                val hide = o.optJSONArray("hide").toStringList()
+                if (show.isEmpty() && hide.isEmpty()) {
+                    return "Укажи хотя бы один пример типа: show=[...] или hide=[...]."
+                }
+                val pkg = if (app.contains('.')) app else PushReply.packageByLabel(this, app)
+                val rule = EventRule(
+                    packageName = pkg ?: "",
+                    source = if (pkg == null && app.isNotBlank()) app else "",
+                    show = show,
+                    hide = hide
+                )
+                val next = EventFilterStore.upsert(EventFilterStore.load(prefs), rule)
+                EventFilterStore.save(prefs, next)
+                return "Фильтр сохранён (${rule.packageName.ifBlank { rule.source }}).\n" +
+                    EventFilterStore.format(listOf(next.first { it.packageName == rule.packageName && it.source == rule.source })) +
+                    "\nДействует только на чат Walter; системные пуши не скрываются."
+            }
+            "reset", "delete" -> {
+                val app = o.optString("app").trim()
+                val current = EventFilterStore.load(prefs)
+                val next = if (app.isBlank()) {
+                    emptyList()
+                } else {
+                    val pkg = if (app.contains('.')) app else PushReply.packageByLabel(this, app)
+                    EventFilterStore.reset(current, pkg ?: "", if (pkg == null) app else "")
+                }
+                EventFilterStore.save(prefs, next)
+                return if (app.isBlank()) "Все пользовательские фильтры удалены."
+                else "Фильтр для «$app» удалён."
+            }
+            else -> return "mode: add|list|log|reset|delete."
+        }
+    }
+
+    private fun org.json.JSONArray?.toStringList(): List<String> =
+        if (this == null) emptyList() else (0 until length()).map { optString(it).trim() }.filter { it.isNotBlank() }
 
     private fun readAppsData(): String {
         val apps = installedApps()
@@ -4897,6 +4980,7 @@ $mem
         "capability_list" -> capabilityListData(a.query ?: "all")
         "capability_verify" -> capabilityVerifyData(a.query ?: "")
         "capability_edit" -> capabilityEditData(a.query ?: "")
+        "event_filter" -> eventFilterData(a.query ?: "")
         "read_files"  -> readFilesData(onFiles)
         "read_dirs"   -> readDirsData(onFiles)
         "read_dir"    -> readDirData(a.query ?: "", onFiles)
