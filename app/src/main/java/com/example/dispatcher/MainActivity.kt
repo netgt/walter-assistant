@@ -179,6 +179,7 @@ private val READ_TOOLS = listOf(
     ToolDesc("capability_scan", "Сканирую глубокие ссылки…", "обнаружить обработчики известных параметризованных URI и добавить непроверенных кандидатов; без запуска внешних приложений"),
     ToolDesc("capability_verify", "Проверяю глубокую ссылку…", "только по явному запросу пользователя: query JSON {capability,package,params,confirmed?}; запускает конкретный URI и при успехе помечает его verified"),
     ToolDesc("capability_list", "Показываю capabilities…", "полный объединённый каталог capabilities; query — all (по умолчанию), verified, discovered, open или confirm"),
+    ToolDesc("capability_edit", "Изменяю capability…", "ручное управление каталогом: query JSON {capability, package?, uriTemplate?, aliases?, newUriTemplate?, params?, risk?, delete?, reset=discovered|verified|manual|all, confirmed?}; удаление, сброс и понижение риска требуют ask_confirm и confirmed=true"),
     ToolDesc("read_files", "Ищу файлы…", "недавние файлы: имя, размер, дата изменения"),
     ToolDesc("read_dirs", "Читаю папки…", "папки первого уровня в памяти устройства"),
     ToolDesc("read_dir", "Открываю папку…", "содержимое указанной папки (имя или путь — в query)"),
@@ -2580,6 +2581,7 @@ class MainActivity : ComponentActivity() {
 - capability_verify: только по ЯВНОЙ просьбе пользователя проверить конкретный deep link; "query" — JSON {"capability":"maps.search","package":"ru.yandex.yandexmaps","params":{"query":"Красная площадь"}}; для CONFIRM также ask_confirm и confirmed=true
 - capability_list: показать ПОЛНЫЙ объединённый capability-каталог (старые + deep-actions + discovered); "query" — all (по умолчанию), verified, discovered, open или confirm; верни данные целиком без сокращений
 - capability_rule: запомнить предпочтение или исключение приложения для функции; "query" — JSON {"capability":"счётчик калорий","package":"метка или пакет","mode":"prefer|exclude|reset","alias":"необязательный новый alias"}
+- capability_edit: ручное управление каталогом capabilities; "query" — JSON {"capability":"id","package":"пакет цели","uriTemplate":"для выбора цели","delete":true,"aliases":[...],"newUriTemplate":"...","params":[...],"risk":"OPEN|CONFIRM|IRREVERSIBLE","reset":"discovered|verified|manual|all","confirmed":true}. Удаление capability/цели, сброс и ПОНИЖЕНИЕ риска требуют ask_confirm и повтора с confirmed=true; повышение риска и правка полей — сразу. После правок показывай пользователю результат
 - add_event: напоминание/встреча; "title" — суть, "when" — когда
 - navigate: маршрут; "address" — адрес или место
 - disk_delete: удалить файл или папку на Яндекс Диске ("path" — путь на Диске)
@@ -2684,6 +2686,7 @@ $mem
 - capability_verify: только по ЯВНОЙ просьбе пользователя проверить конкретный deep link; "query" — JSON {"capability":"maps.search","package":"ru.yandex.yandexmaps","params":{"query":"Красная площадь"}}; для CONFIRM также ask_confirm и confirmed=true
 - capability_list: показать ПОЛНЫЙ объединённый capability-каталог (старые + deep-actions + discovered); "query" — all (по умолчанию), verified, discovered, open или confirm; верни данные целиком без сокращений
 - capability_rule: запомнить предпочтение или исключение приложения для функции; "query" — JSON {"capability":"счётчик калорий","package":"метка или пакет","mode":"prefer|exclude|reset","alias":"необязательный новый alias"}
+- capability_edit: ручное управление каталогом capabilities; "query" — JSON {"capability":"id","package":"пакет цели","uriTemplate":"для выбора цели","delete":true,"aliases":[...],"newUriTemplate":"...","params":[...],"risk":"OPEN|CONFIRM|IRREVERSIBLE","reset":"discovered|verified|manual|all","confirmed":true}. Удаление capability/цели, сброс и ПОНИЖЕНИЕ риска требуют ask_confirm и повтора с confirmed=true; повышение риска и правка полей — сразу. После правок показывай пользователю результат
 - add_event: напоминание/встреча; "title" — суть, "when" — когда
 - navigate: маршрут; "address" — адрес или место
 - disk_delete: удалить файл или папку на Яндекс Диске ("path" — путь на Диске)
@@ -3451,6 +3454,120 @@ $mem
             "exclude" -> "${labelForPackage(pkg)} исключено для «$id». Правило сохранено."
             else -> "Правило для «$id» сброшено."
         }
+    }
+
+    /** Ручное управление каталогом: удаление цели/capability, правка полей, сброс discovered/verified. */
+    private fun capabilityEditData(query: String): String {
+        val o = runCatching { JSONObject(query) }.getOrNull()
+            ?: return "Для capability_edit нужен JSON: capability, package/uriTemplate (для цели), " +
+                "поля aliases/newUriTemplate/params/risk, delete, reset (discovered|verified|manual|all), confirmed."
+        val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+        val catalog = CapabilityStore.loadCatalog(this)
+        val id = catalog.firstOrNull { it.id.equals(o.optString("capability"), true) }?.id
+            ?: CapabilityRouter.capabilityId(o.optString("capability"), catalog)
+            ?: return "Неизвестная capability."
+        val manual = CapabilityEditor.loadManual(prefs).toMutableMap()
+        val entry = manual[id] ?: CapabilityEditor.ManualEntry()
+
+        val reset = o.optString("reset").trim().lowercase()
+        if (reset.isNotBlank()) {
+            val payload = "$id|reset|$reset"
+            if (!o.optBoolean("confirmed", false) || !ActionConfirmation.consume("capability_edit", payload)) {
+                ActionConfirmation.prepare("capability_edit", payload)
+                return "Сброс требует подтверждения: вызови ask_confirm, затем повтори capability_edit с confirmed=true."
+            }
+            val done = when (reset) {
+                "discovered", "verified" -> {
+                    CapabilityEditor.resetDiscovered(this, id)
+                    "записи $reset у «$id» очищены"
+                }
+                "manual" -> {
+                    manual.remove(id)
+                    "ручные правки «$id» сброшены"
+                }
+                "all" -> {
+                    CapabilityEditor.resetDiscovered(this, id)
+                    manual.remove(id)
+                    "все записи и правки «$id» сброшены"
+                }
+                else -> return "reset: discovered|verified|manual|all."
+            }
+            CapabilityEditor.saveManual(prefs, manual)
+            return "Сброс выполнен: $done."
+        }
+
+        val pkg = o.optString("package").trim()
+        if (o.optBoolean("delete", false) && pkg.isBlank()) {
+            val payload = "$id|delete"
+            if (!o.optBoolean("confirmed", false) || !ActionConfirmation.consume("capability_edit", payload)) {
+                ActionConfirmation.prepare("capability_edit", payload)
+                return "Удаление capability требует подтверждения: вызови ask_confirm, затем повтори capability_edit с confirmed=true."
+            }
+            manual[id] = entry.copy(deleted = true)
+            CapabilityEditor.saveManual(prefs, manual)
+            return "Capability «$id» удалена из каталога. Вернуть: capability_edit reset=manual."
+        }
+
+        if (pkg.isBlank()) {
+            val aliases = o.optJSONArray("aliases") ?: return "Укажи package (для цели) или изменения: aliases/newUriTemplate/params/risk/delete."
+            manual[id] = entry.copy(aliases = (0 until aliases.length()).map { aliases.getString(it) }.filter { it.isNotBlank() })
+            CapabilityEditor.saveManual(prefs, manual)
+            return "Aliases «$id» обновлены."
+        }
+
+        val def = catalog.first { it.id == id }
+        val want = o.optString("uriTemplate").trim()
+        val candidates = def.targets.filter { it.packageName == pkg && (want.isBlank() || it.uriTemplate == want) }
+        val target = candidates.singleOrNull()
+            ?: return "Цель не найдена однозначно: package=$pkg uriTemplate=${want.ifBlank { "?" }}, подходящих: ${candidates.size}. Уточни uriTemplate из capability_list."
+        val key = CapabilityEditor.targetKey(target)
+        val mt = entry.targets[key] ?: CapabilityEditor.ManualTarget()
+
+        if (o.optBoolean("delete", false)) {
+            val payload = "$id|$key|deleteTarget"
+            if (!o.optBoolean("confirmed", false) || !ActionConfirmation.consume("capability_edit", payload)) {
+                ActionConfirmation.prepare("capability_edit", payload)
+                return "Удаление цели требует подтверждения: вызови ask_confirm, затем повтори capability_edit с confirmed=true."
+            }
+            manual[id] = entry.copy(targets = entry.targets + (key to mt.copy(deleted = true)))
+            CapabilityEditor.saveManual(prefs, manual)
+            return "Цель $pkg у «$id» удалена. Вернуть: capability_edit reset=manual."
+        }
+
+        var out = mt
+        val changed = mutableListOf<String>()
+        o.optString("newUriTemplate").trim().takeIf { it.isNotBlank() }?.let {
+            out = out.copy(uriTemplate = it); changed += "uriTemplate"
+        }
+        o.optJSONArray("params")?.let { arr ->
+            out = out.copy(params = (0 until arr.length()).map { k ->
+                val p = arr.getJSONObject(k)
+                CapabilityParam(
+                    name = p.getString("name"),
+                    required = p.optBoolean("required", true),
+                    encode = p.optBoolean("encode", true),
+                    default = if (p.has("default")) p.optString("default") else null
+                )
+            })
+            changed += "params"
+        }
+        o.optString("risk").trim().uppercase().takeIf { it.isNotBlank() }?.let { riskRaw ->
+            val newRisk = runCatching { CapabilityRisk.valueOf(riskRaw) }.getOrNull()
+                ?: return "risk: OPEN|CONFIRM|IRREVERSIBLE."
+            val levels = listOf(CapabilityRisk.OPEN, CapabilityRisk.CONFIRM, CapabilityRisk.IRREVERSIBLE)
+            if (levels.indexOf(newRisk) < levels.indexOf(target.risk)) {
+                val payload = "$id|$key|risk:$riskRaw"
+                if (!o.optBoolean("confirmed", false) || !ActionConfirmation.consume("capability_edit", payload)) {
+                    ActionConfirmation.prepare("capability_edit", payload)
+                    return "Понижение риска требует подтверждения: вызови ask_confirm, затем повтори capability_edit с confirmed=true."
+                }
+            }
+            out = out.copy(risk = riskRaw); changed += "risk"
+        }
+        if (changed.isEmpty()) return "Не указаны изменения: aliases, newUriTemplate, params, risk или delete."
+        manual[id] = entry.copy(targets = entry.targets + (key to out))
+        CapabilityEditor.saveManual(prefs, manual)
+        return "Capability «$id» обновлена (${changed.joinToString(", ")}): $pkg."
     }
 
     private fun openApp(name: String, eventAt: Long? = null): String {
@@ -4547,6 +4664,7 @@ $mem
         "capability_scan" -> capabilityScanData()
         "capability_list" -> capabilityListData(a.query ?: "all")
         "capability_verify" -> capabilityVerifyData(a.query ?: "")
+        "capability_edit" -> capabilityEditData(a.query ?: "")
         "read_files"  -> readFilesData(onFiles)
         "read_dirs"   -> readDirsData(onFiles)
         "read_dir"    -> readDirData(a.query ?: "", onFiles)
