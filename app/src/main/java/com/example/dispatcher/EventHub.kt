@@ -47,6 +47,8 @@ object EventHub {
         e.note?.let { o.put("n", it) }
         e.pi?.let { o.put("pi", it) }
         e.pkg?.let { o.put("pkg", it) }
+        if (e.filtered) o.put("f", true)
+        e.filterTag?.let { o.put("ft", it) }
         return o
     }
 
@@ -58,22 +60,40 @@ object EventHub {
         o.optLong("at", System.currentTimeMillis()),
         o.optString("n", "").takeIf { it.isNotBlank() },
         o.optString("pi", "").takeIf { it.isNotBlank() },
-        o.optString("pkg", "").takeIf { it.isNotBlank() }
+        o.optString("pkg", "").takeIf { it.isNotBlank() },
+        o.optBoolean("f", false),
+        o.optString("ft", "").takeIf { it.isNotBlank() }
     )
 
-    /** Всегда пишем в долговечный журнал; если чат жив — доставляем сразу. */
+    /** Всегда пишем в долговечный журнал; скрытое фильтром в чат не доставляется. */
     fun post(e: EventInfo, ctx: Context) {
-        appendLog(ctx, e)
-        handler?.invoke(e)
+        var stored = e
+        if (e.kind == "push" || e.kind == "sms") {
+            val prefs = ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+            val rules = EventFilterStore.load(prefs)
+            val verdict = LocalEventClassifier.evaluate(
+                listOf(e.title, e.text).filter { it.isNotBlank() }.joinToString(" "),
+                e.pkg,
+                e.source,
+                rules
+            )
+            if (verdict.hide) {
+                stored = e.copy(filtered = true, filterTag = verdict.label)
+                DebugLog.log("event-filter", "скрыто: ${e.source}: ${e.title.take(60)} (${verdict.label.take(60)})")
+            }
+        }
+        appendLog(ctx, stored)
+        if (!stored.filtered) handler?.invoke(stored)
     }
 
-    /** Читает долговечный журнал (не очищает): чат сам добавляет недостающее при старте/возврате. */
-    fun drain(ctx: Context): List<EventInfo> {
+    /** Читает долговечный журнал (не очищает); скрытые включаются только по явному запросу. */
+    fun drain(ctx: Context, includeFiltered: Boolean = false): List<EventInfo> {
         val prefs = ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString(Prefs.KEY_EVENT_LOG, null) ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
             (0 until arr.length()).map { fromJson(arr.getJSONObject(it)) }
+                .filter { includeFiltered || !it.filtered }
         } catch (e: Exception) {
             emptyList()
         }

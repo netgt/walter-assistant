@@ -14,7 +14,9 @@ data class EventInfo(
     val at: Long,       // timestamp
     val note: String? = null, // локальная аннотация (например, категория расхода)
     val pi: String? = null,   // base64 упакованного PendingIntent (contentIntent пуша — кнопка «Ответить»)
-    val pkg: String? = null   // пакет приложения пуша (фолбэк — запуск главного экрана)
+    val pkg: String? = null,  // пакет приложения пуша (фолбэк — запуск главного экрана)
+    val filtered: Boolean = false, // скрыт из чата пользовательским фильтром
+    val filterTag: String? = null  // причина фильтрации (пример пользователя)
 )
 
 /** Сообщение чата: пользователь, агент или карточка события. */
