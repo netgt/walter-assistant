@@ -431,6 +431,7 @@ class MainActivity : ComponentActivity() {
         DebugLog.log("e2e", "onNewIntent: ${intent.getStringExtra("e2e_b64")?.take(20)}")
         setIntent(intent)
         eventDrainTick.value++
+        scheduleShareProcessing(intent)
         val b64 = intent.getStringExtra("e2e_b64")
         if (b64 != null && BuildConfig.DEBUG) {
             intent.removeExtra("e2e_b64")
@@ -470,13 +471,39 @@ class MainActivity : ComponentActivity() {
     private val pendingWatch = androidx.compose.runtime.mutableStateOf<String?>(null)
     private val eventDrainTick = androidx.compose.runtime.mutableStateOf(0)
 
+    /** Share sheet: копирует файлы и подставляет текст в поле ввода. */
+    private fun scheduleShareProcessing(intent: Intent) {
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        if (!intent.hasExtra(Intent.EXTRA_TEXT) && !intent.hasExtra(Intent.EXTRA_STREAM)) return
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+        val streams = mutableListOf<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            @Suppress("DEPRECATION")
+            (intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)?.let { streams += it }
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { streams += it }
+        }
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        intent.removeExtra(Intent.EXTRA_STREAM)
+        if (text.isBlank() && streams.isEmpty()) return
+        DebugLog.log("share", "intent: action=$action text=${text.take(40)} streams=${streams.size}")
+        lifecycleScope.launch(Dispatchers.IO) {
+            val files = streams.distinct().take(3).mapNotNull { ShareResolver.copyTo(applicationContext, it) }
+            pendingShare.value = ShareResolver.composeHint(text, files)
+        }
+    }
+
     private val pendingE2e = androidx.compose.runtime.mutableStateOf<String?>(null)
     private val pendingFilterE2e = androidx.compose.runtime.mutableStateOf<String?>(null)
+    private val pendingShare = androidx.compose.runtime.mutableStateOf<String?>(null)
     // Фактическая высота клавиатуры из нативных WindowInsets (не зависит от Compose-инсетов).
     private val imeInsetBottomPx = androidx.compose.runtime.mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        scheduleShareProcessing(intent)
         // краши — в walter_debug.log (иначе стек теряется вместе с процессом)
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
@@ -1843,6 +1870,13 @@ class MainActivity : ComponentActivity() {
                 val send: (String) -> Unit = { dispatchMessage(it) }
                 voiceSendAction = { text -> send(text) }
 
+                var shareHint by pendingShare
+                LaunchedEffect(shareHint) {
+                    val hint = shareHint ?: return@LaunchedEffect
+                    input = hint
+                    Toast.makeText(ctx, "Принято из «Поделиться»", Toast.LENGTH_SHORT).show()
+                    shareHint = null
+                }
                 // e2e (DEBUG): текст из intent — отправляем как сообщение пользователя
                 var e2eText by pendingE2e
                 LaunchedEffect(Unit) {
