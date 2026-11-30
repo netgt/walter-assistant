@@ -23,6 +23,9 @@ object VoiceText {
         }
     }
 
+    /** Нормализация RMS SpeechRecognizer к уровню 0..1 для эквалайзера. */
+    fun level(rms: Float): Float = ((rms + 2f) / 12f).coerceIn(0f, 1f)
+
     fun errorMessage(code: Int): String = when (code) {
         SpeechRecognizer.ERROR_AUDIO -> "Не удалось записать аудио"
         SpeechRecognizer.ERROR_CLIENT -> "Запись голоса прервана"
@@ -49,6 +52,7 @@ class VoiceInputController(
         fun onNeedPermission()
         fun onState(state: State)
         fun onPartial(text: String)
+        fun onLevel(rms: Float)
         fun onResult(text: String)
         fun onError(message: String)
     }
@@ -105,7 +109,9 @@ class VoiceInputController(
         created.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) = Unit
             override fun onBeginningOfSpeech() = Unit
-            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onRmsChanged(rmsdB: Float) {
+                callbacks.onLevel(rmsdB)
+            }
             override fun onBufferReceived(buffer: ByteArray?) = Unit
 
             override fun onEndOfSpeech() {

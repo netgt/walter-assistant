@@ -15,6 +15,13 @@ class VoiceTextTest {
     }
 
     @Test
+    fun rmsIsNormalizedForEqualizer() {
+        assertEquals(0f, VoiceText.level(-10f))
+        assertEquals(1f, VoiceText.level(20f))
+        assertEquals(0.5f, VoiceText.level(4f))
+    }
+
+    @Test
     fun speechErrorsAreHumanReadable() {
         assertTrue(VoiceText.errorMessage(SpeechRecognizer.ERROR_NO_MATCH).contains("не распознана"))
         assertTrue(VoiceText.errorMessage(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS).contains("микрофон"))
