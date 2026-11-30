@@ -133,6 +133,14 @@ object WatchEngine {
             .find(content)?.groupValues?.get(1)
             ?.replace("\\\\", "\\")?.replace("\\\"", "\"")?.replace("\\n", "\n")
 
+    /** Строгое распознавание финального fire JSON; не ищет "fire" внутри tool payload. */
+    fun isFireJson(content: String): Boolean {
+        val cleaned = content.trim()
+            .removePrefix("```json").removePrefix("```JSON")
+            .removeSuffix("```").trim()
+        return runCatching { JSONObject(cleaned).has("fire") }.getOrDefault(false)
+    }
+
     fun parseFire(content: String): Pair<Boolean, String?> {
         val t = content.trim()
         val fire = Regex(""""fire"\s*:\s*(true|false)""").find(t)?.groupValues?.get(1) == "true"

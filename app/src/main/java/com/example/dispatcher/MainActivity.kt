@@ -185,7 +185,7 @@ private val READ_TOOLS = listOf(
     ToolDesc("find_files", "Ищу файл…", "поиск файла по имени по всей памяти (имя — в query)"),
     ToolDesc("read_system_prompt", "Читаю системный промпт…", "полный текст системного промпта Walter (генерируется приложением на устройстве)"),
     ToolDesc("search_history", "Ищу по всей истории…", "поиск по полной истории основного чата и всех веток событий; query — что найти"),
-    ToolDesc("alert_create", "Создаю оповещение…", "создать оповещение Walter; query — JSON: name, rule, channel (ПУШ/СМС/ФОН), tool и every; для tg_history обязателен param={chat,count}"),
+    ToolDesc("alert_create", "Создаю оповещение…", "создать оповещение: name/rule/channel/tool; every (мин.15) ИЛИ at=HH:mm (+repeat daily/monthly, day) ИЛИ deadline; param, delivery=push/chat/telegram/mail, target; внешняя доставка требует подтверждения"),
     ToolDesc("alert_list", "Показываю оповещения…", "список оповещений Walter: название, канал, правило, дата последнего запуска и статус"),
     ToolDesc("alert_edit", "Изменяю оповещение…", "изменить оповещение Walter (id/имя в query, новое правило или новое имя в newName)"),
     ToolDesc("alert_delete", "Удаляю оповещение…", "удалить оповещение Walter (id/имя в query)"),
@@ -442,7 +442,7 @@ class MainActivity : ComponentActivity() {
         val alertNow = intent.getLongExtra("e2e_tg_alert_now", Long.MIN_VALUE)
         if (alertNow != Long.MIN_VALUE && BuildConfig.DEBUG) {
             intent.removeExtra("e2e_tg_alert_now")
-            val work = androidx.work.OneTimeWorkRequestBuilder<TelegramAlertWorker>()
+            val work = androidx.work.OneTimeWorkRequestBuilder<BackgroundAlertWorker>()
                 .setInputData(androidx.work.workDataOf("alertId" to alertNow))
                 .build()
             androidx.work.WorkManager.getInstance(applicationContext).enqueue(work)
@@ -738,81 +738,8 @@ class MainActivity : ComponentActivity() {
                         .apply()
                 }
 
-                // периодическая оценка следилок по «тянущим» каналам (почта/каналы/календарь)
-                suspend fun evaluateWatchPull() {
-                    val key = apiKey
-                    if (key.isBlank()) return
-                    val disabled = WatchEngine.disabledFromJson(prefs.getString(WatchEngine.KEY_DISABLED, null))
-                    val ws = alerts.filter { WatchEngine.isEnabled(it.id, disabled) }
-                    if (ws.isEmpty()) return
-                    val now = System.currentTimeMillis()
-                    for (s in ws) {
-                        if (s.watchTool == "tg_history") continue // выполняет TelegramAlertWorker
-                        if (WatchEngine.snoozed(prefs, s.id)) continue
-                        if (now - WatchEngine.lastFire(prefs, s.id) < WatchEngine.MIN_INTERVAL_MS) continue
-                        // 1) фоновый инструмент (канал «фоновый инструмент»):
-                        // модель сама вызывает инструменты по инструкциям (параметры/ссылки — там же)
-                        if (s.watchChannel == "tool" && s.watchTool.isNotBlank() && s.watchEvery > 0) {
-                            val last = WatchEngine.lastPull(prefs, s.id)
-                            if (now - last < s.watchEvery * 60_000L) continue
-                            WatchEngine.markPull(prefs, s.id, now)
-                            val sysExtra =
-                                "\n\nРЕЖИМ СЛЕДИЛКИ «${s.name}». ПРАВИЛО: ${WatchEngine.ruleOf(s)}\n" +
-                                "ОСНОВНОЙ ИНСТРУМЕНТ: ${s.watchTool}\n" +
-                                "ИНСТРУКЦИИ ОПОВЕЩЕНИЯ (откуда брать данные и с какими параметрами вызывать инструменты):\n${s.instructions}\n\n" +
-                                "Вызови инструменты, чтобы получить данные, затем ответь СТРОГО одним JSON: {\"fire\":true,\"text\":\"...\"} " +
-                                "или {\"fire\":false}. Если сработало — text это короткое сообщение пользователю."
-                            val reply = runCatching {
-                                watchMode = true
-                                try {
-                                    router(
-                                        "Проверь правило следилки", key, emptyList(), "", sysExtra,
-                                        initialStatus = "Проверяю «${s.name}»…",
-                                        onStatus = { }, onDelta = { }, onFiles = { }, onTools = { }, onEvents = { }
-                                    )
-                                } finally {
-                                    watchMode = false
-                                }
-                            }.getOrDefault("")
-                            val (fire, text) = WatchEngine.parseFire(reply)
-                            if (fire && !text.isNullOrBlank()) {
-                                WatchEngine.markFired(prefs, s.id, now)
-                                WatchEngine.deliver(this@MainActivity, s, text, WatchEngine.parseFirePrompt(reply))
-                            }
-                            continue
-                        }
-                        // 2) Периодическая проверка по инструментам оповещения.
-                        val tools = s.tools
-                        val data = when {
-                            tools.contains("read_mail") -> "ПОЧТА:\n" + readMailData("5") { }
-                            tools.contains("read_calendar") -> "КАЛЕНДАРЬ:\n" + readCalendarData("неделя") { }
-                            else -> continue
-                        }
-                        val user = "ПРАВИЛО СЛЕДИЛКИ «${s.name}»:\n${WatchEngine.ruleOf(s)}\n\n" +
-                            "ДАННЫЕ КАНАЛА:\n${data.take(4000)}\n\n" +
-                            "Проверь, срабатывает ли правило. Отвечай СТРОГО одним JSON: {\"fire\":true,\"text\":\"...\"} " +
-                            "или {\"fire\":false}. Если сработало — text это короткое сообщение пользователю."
-                        val reply = runCatching {
-                            ModelApi.raw(WatchEngine.SYSTEM_PROMPT, user, key, apiUrl, client)
-                        }.getOrNull()
-                        val (fire, text) = reply?.let { WatchEngine.parseFire(it) } ?: (false to null)
-                        if (fire && !text.isNullOrBlank()) {
-                            WatchEngine.markFired(prefs, s.id, now)
-                            WatchEngine.deliver(this@MainActivity, s, text, reply?.let { WatchEngine.parseFirePrompt(it) })
-                        }
-                    }
-                }
-
-                LaunchedEffect(Unit) {
-                    while (true) {
-                        delay(10 * 60_000L)
-                        try {
-                            evaluateWatchPull()
-                        } catch (t: Throwable) {
-                            DebugLog.log("watch-pull", t.message ?: t.javaClass.simpleName)
-                        }
-                    }
-                }
+                // Все фоновые инструменты исполняет только BackgroundAlertWorker через WorkManager.
+                // Старого Compose-цикла нет: иначе один алерт запускался бы дважды.
 
                 fun activeEvent(): EventInfo? {
                     val k = activeKey ?: return null
@@ -885,11 +812,14 @@ class MainActivity : ComponentActivity() {
                 fun saveAlertField(id: Long, field: String, value: String) {
                     AlertStore.update(prefs, id, field, value)
                     alerts = AlertStore.load(prefs)
+                    TelegramAlertScheduler.sync(applicationContext)
                 }
 
                 fun deleteAlertById(id: Long) {
                     AlertStore.remove(prefs, id)
+                    DeliveryApproval.revoke(prefs, id)
                     alerts = AlertStore.load(prefs)
+                    TelegramAlertScheduler.sync(applicationContext)
                 }
 
                 /** Сохранение настройки инструмента из карточки (editKey → prefs). */
@@ -2030,6 +1960,7 @@ class MainActivity : ComponentActivity() {
                         d = if (id in d) d - id else d + id
                         prefs.edit().putString(WatchEngine.KEY_DISABLED, WatchEngine.disabledToJson(d)).apply()
                         watchDisabledIds = d
+                        TelegramAlertScheduler.sync(applicationContext)
                     },
                     watchDisabled = { watchDisabledIds },
                     toolsData = {
@@ -2595,8 +2526,8 @@ class MainActivity : ComponentActivity() {
 
 Действия с данными (за один ответ верни одно действие; результат придёт сообщением ДАННЫЕ, после которого продолжишь текущую задачу):
 - alert_list: список и состояние оповещений Walter (название, канал, правило, дата последнего запуска и статус)
-- alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"когда и на что срабатывать","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента для фона","every":минуты,"param":{"chat":"id/@username/название","count":20}}; для tool=tg_history param.chat обязателен, период минимум 15 минут
-- alert_edit: изменить оповещение; "query" — JSON {"name":"текущее имя","newName":"новое имя (необязательно)","rule":"..."/"channel":.../"tool":.../"every":...} (только меняемые поля)
+- alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"...","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента","every":минуты,"at":"HH:mm","repeat":"daily|monthly","day":1,"deadline":"ISO с часовым поясом","delivery":"push|chat|telegram|mail","target":"chat/email","param":{"chat":"...","count":20}}. every минимум 15; выбери только every ИЛИ at/deadline. Фоновые инструменты: read_mail/read_calendar/read_sms/read_pushes/tg_history/fetch_url/fetch_browser/read_file/write_file/create_file. Внешняя доставка telegram/mail требует ask_confirm и повтор alert_create с confirmed=true; получатель фиксируется в DeliveryApproval
+- alert_edit: изменить оповещение; "query" — JSON {"name":"текущее имя","newName":"...","rule":"...","channel":"...","tool":"...","every":минуты,"param":{...}}; для at/repeat/day/deadline/delivery/target передавай их внутри param; every минимум 15
 - alert_delete: удалить оповещение ("query" — имя)
 - alert_enable: "query" — "<имя> on|off" — включить/выключить
 - read_sms: последние SMS; "query" — необязательный фильтр по отправителю или тексту (сначала применяются пользовательские правила finance_learn, затем анализ трат и сводки делай сам по этим данным)
@@ -2625,7 +2556,7 @@ class MainActivity : ComponentActivity() {
 - tg_send: отправить текст через TDLib; "query" — JSON {"chat":"id/@username/название","text":"полный текст","confirmed":true}. Перед отправкой ОБЯЗАТЕЛЬНО ask_confirm с чатом и текстом; только после текстового «подтверди» повтори tg_send с confirmed=true
 - tg_download: скачать вложение через TDLib; "query" — JSON {"chat":"id/@username/название","messageId":123,"fileId":456,"attachment":"имя при необходимости","to":"подпапка Download/walter-telegram (необязательно)"}; предпочитай стабильный messageId из tg_history, fileId действителен только в текущей TDLib-сессии и проверяется по истории чата
 - tg_send_file: отправить локальный файл через TDLib; "query" — JSON {"chat":"id/@username/название","path":"/полный/путь","caption":"подпись","confirmed":true}. Перед отправкой ОБЯЗАТЕЛЬНО ask_confirm с чатом, файлом и подписью; только после текстового «подтверди» повтори tg_send_file с confirmed=true
-- фоновые оповещения по Telegram: alert_create с channel="ФОН", tool="tg_history", every=минуты (минимум 15) и param={"chat":"...","count":20}; выполняются WorkManager, первый запуск только запоминает текущую позицию, далее анализируются только новые сообщения. Не используй fetch_url/fetch_browser как замену TDLib, если пользователь просит именно Telegram-аккаунт
+- все фоновые оповещения исполняет BackgroundAlertWorker через WorkManager, включая почту, SMS, календарь и общий tool-loop. Telegram сохраняет baseline и cursor; невалидный ответ модели не двигает cursor. Дайджест в text должен быть готовым результатом. Внешняя доставка возможна только после подтверждения при создании алерта
 - fetch_url: прямой HTTPS GET произвольной HTTP/HTTPS-страницы по полному URL в "query"; никаких специальных обработчиков сервисов
 - fetch_browser: отдельный WebView с JavaScript для JS-страниц; "query" — полный HTTP/HTTPS URL; используй только если обычный fetch_url не дал содержимого или страница явно требует JavaScript; fetch_url остаётся чистым GET
 - geocode: координаты и точный адрес места ("query" — адрес; Яндекс Геокодер)
@@ -2699,8 +2630,8 @@ $mem
 
 Действия с данными (за один ответ верни одно действие; результат придёт сообщением ДАННЫЕ, после которого продолжишь текущую задачу):
 - alert_list: список и состояние оповещений Walter (название, канал, правило, дата последнего запуска и статус)
-- alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"когда и на что срабатывать","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента для фона","every":минуты,"param":{"chat":"id/@username/название","count":20}}; для tool=tg_history param.chat обязателен, период минимум 15 минут
-- alert_edit: изменить оповещение; "query" — JSON {"name":"текущее имя","newName":"новое имя (необязательно)","rule":"..."/"channel":.../"tool":.../"every":...} (только меняемые поля)
+- alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"...","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента","every":минуты,"at":"HH:mm","repeat":"daily|monthly","day":1,"deadline":"ISO с часовым поясом","delivery":"push|chat|telegram|mail","target":"chat/email","param":{"chat":"...","count":20}}. every минимум 15; выбери только every ИЛИ at/deadline. Фоновые инструменты: read_mail/read_calendar/read_sms/read_pushes/tg_history/fetch_url/fetch_browser/read_file/write_file/create_file. Внешняя доставка telegram/mail требует ask_confirm и повтор alert_create с confirmed=true; получатель фиксируется в DeliveryApproval
+- alert_edit: изменить оповещение; "query" — JSON {"name":"текущее имя","newName":"...","rule":"...","channel":"...","tool":"...","every":минуты,"param":{...}}; для at/repeat/day/deadline/delivery/target передавай их внутри param; every минимум 15
 - alert_delete: удалить оповещение ("query" — имя)
 - alert_enable: "query" — "<имя> on|off" — включить/выключить
 - read_sms: последние SMS; "query" — необязательный фильтр по отправителю или тексту (сначала применяются пользовательские правила finance_learn, затем анализ трат и сводки делай сам по этим данным)
@@ -2729,7 +2660,7 @@ $mem
 - tg_send: отправить текст через TDLib; "query" — JSON {"chat":"id/@username/название","text":"полный текст","confirmed":true}. Перед отправкой ОБЯЗАТЕЛЬНО ask_confirm с чатом и текстом; только после текстового «подтверди» повтори tg_send с confirmed=true
 - tg_download: скачать вложение через TDLib; "query" — JSON {"chat":"id/@username/название","messageId":123,"fileId":456,"attachment":"имя при необходимости","to":"подпапка Download/walter-telegram (необязательно)"}; предпочитай стабильный messageId из tg_history, fileId действителен только в текущей TDLib-сессии и проверяется по истории чата
 - tg_send_file: отправить локальный файл через TDLib; "query" — JSON {"chat":"id/@username/название","path":"/полный/путь","caption":"подпись","confirmed":true}. Перед отправкой ОБЯЗАТЕЛЬНО ask_confirm с чатом, файлом и подписью; только после текстового «подтверди» повтори tg_send_file с confirmed=true
-- фоновые оповещения по Telegram: alert_create с channel="ФОН", tool="tg_history", every=минуты (минимум 15) и param={"chat":"...","count":20}; выполняются WorkManager, первый запуск только запоминает текущую позицию, далее анализируются только новые сообщения. Не используй fetch_url/fetch_browser как замену TDLib, если пользователь просит именно Telegram-аккаунт
+- все фоновые оповещения исполняет BackgroundAlertWorker через WorkManager, включая почту, SMS, календарь и общий tool-loop. Telegram сохраняет baseline и cursor; невалидный ответ модели не двигает cursor. Дайджест в text должен быть готовым результатом. Внешняя доставка возможна только после подтверждения при создании алерта
 - fetch_url: прямой HTTPS GET произвольной HTTP/HTTPS-страницы по полному URL в "query"; никаких специальных обработчиков сервисов
 - fetch_browser: отдельный WebView с JavaScript для JS-страниц; "query" — полный HTTP/HTTPS URL; используй только если обычный fetch_url не дал содержимого или страница явно требует JavaScript; fetch_url остаётся чистым GET
 - geocode: координаты и точный адрес места ("query" — адрес; Яндекс Геокодер)
@@ -3564,43 +3495,6 @@ $mem
     }
 
     // ─── SMS-история и финансы ──────────────────────────────
-    private fun canReadSms(): Boolean =
-        ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS) ==
-            PackageManager.PERMISSION_GRANTED
-
-    private fun smsRows(days: Int): List<Triple<String, String, Long>> {
-        if (!canReadSms()) return emptyList()
-        val since = System.currentTimeMillis() - days * 24L * 3600_000L
-        val out = mutableListOf<Triple<String, String, Long>>()
-        try {
-            contentResolver.query(
-                Uri.parse("content://sms/inbox"),
-                arrayOf("address", "body", "date"),
-                "date >= ?",
-                arrayOf(since.toString()),
-                "date DESC"
-            )?.use { c ->
-                val ai = c.getColumnIndexOrThrow("address")
-                val bi = c.getColumnIndexOrThrow("body")
-                val di = c.getColumnIndexOrThrow("date")
-                while (c.moveToNext()) {
-                    out += Triple(c.getString(ai) ?: "?", c.getString(bi) ?: "", c.getLong(di))
-                }
-            }
-        } catch (e: Exception) {
-            Log.w("Dispatcher", "Чтение SMS inbox: ${e.message}")
-        }
-        return out
-    }
-
-    /** SMS из журнала событий чата (для watch-сборки: копятся с установки). */
-    private fun eventSmsRows(): List<Triple<String, String, Long>> =
-        loadMessages(getSharedPreferences(Prefs.NAME, MODE_PRIVATE))
-            .mapNotNull { it.event }
-            .filter { it.kind == "sms" }
-            .map { Triple(it.source, it.text, it.at) }
-
-    // ─── Инструменты чтения данных (исполняются локально, результат — модели) ───
     private fun financeLearnData(query: String): String {
         val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
         val raw = prefs.getString(Prefs.KEY_FINANCE_RULES, null)
@@ -3629,31 +3523,8 @@ $mem
         return FinanceRules.list(raw)
     }
 
-    private fun readSmsData(query: String, onEvents: (List<EventInfo>) -> Unit): String {
-        val allRows = (if (canReadSms()) smsRows(30) else eventSmsRows())
-        val rows = EventSort.latest(EventFilter.filterSms(allRows, query), 50) { it.third }
-        if (rows.isEmpty()) {
-            return if (query.isBlank()) "SMS не найдено (проверь доступ к SMS-истории: «+» → «Настройки»)."
-            else "SMS по фильтру «$query» не найдено."
-        }
-        val userRules = FinanceRules.fromJson(
-            getSharedPreferences(Prefs.NAME, MODE_PRIVATE).getString(Prefs.KEY_FINANCE_RULES, null)
-        )
-        fun noteFor(sender: String, body: String): String =
-            FinanceRules.bestMatch(userRules, sender, body)?.structured(body).orEmpty()
-        // Модель и карточки получают один фильтрованный набор, свежие события — внизу.
-        onEvents(rows.takeLast(20).map {
-            EventInfo("sms", it.first, "", it.second.take(300), it.third, noteFor(it.first, it.second).ifBlank { null })
-        })
-        val df = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
-        val filterText = if (query.isBlank()) "" else " — фильтр «$query»"
-        return "Последние SMS (${rows.size}$filterText):\n" +
-            rows.joinToString("\n") {
-                val note = noteFor(it.first, it.second)
-                "[${df.format(Date(it.third))}] ${it.first}: ${it.second.take(160).replace("\n", " ")}" +
-                    if (note.isNotBlank()) "\n  ПРАВИЛО: $note" else ""
-            }
-    }
+    private fun readSmsData(query: String, onEvents: (List<EventInfo>) -> Unit): String =
+        SmsReader.read(this, query, onEvents)
 
     private fun readPushesData(query: String, onEvents: (List<EventInfo>) -> Unit): String {
         val pushes = loadMessages(getSharedPreferences(Prefs.NAME, MODE_PRIVATE))
@@ -3680,104 +3551,8 @@ $mem
         return "Установленные приложения (${apps.size}):\n" + apps.joinToString("\n")
     }
 
-    private suspend fun readCalendarData(q: String, onEvents: (List<EventInfo>) -> Unit): String {
-        val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-        val (start, end) = CalendarStore.parseRange(q)
-        // выборка ВСЕЙ истории календаря (у пользователей события и за прошлые годы),
-        // режем только на этапе показа — иначе «веб показывает, а приложение нет»
-        val now = System.currentTimeMillis()
-        val wideFrom = now - 10L * 365 * 24 * 3600_000L
-        val wideTo = now + 2L * 365 * 24 * 3600_000L
-        val events = mutableListOf<CalendarStore.CalEvent>()
-        var sysError: String? = null
-
-        // 1) системный календарь устройства (Google/Яндекс через синхронизацию)
-        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
-            try {
-                contentResolver.query(
-                    CalendarContract.Events.CONTENT_URI,
-                    arrayOf(
-                        CalendarContract.Events.TITLE,
-                        CalendarContract.Events.DTSTART,
-                        CalendarContract.Events.DTEND,
-                        CalendarContract.Events.EVENT_LOCATION
-                    ),
-                    "${CalendarContract.Events.DTSTART} <= ? AND ${CalendarContract.Events.DTEND} >= ?",
-                    arrayOf(wideTo.toString(), wideFrom.toString()),
-                    "${CalendarContract.Events.DTSTART} ASC"
-                )?.use { c ->
-                    val ti = c.getColumnIndexOrThrow(CalendarContract.Events.TITLE)
-                    val ds = c.getColumnIndexOrThrow(CalendarContract.Events.DTSTART)
-                    val de = c.getColumnIndexOrThrow(CalendarContract.Events.DTEND)
-                    val lo = c.getColumnIndexOrThrow(CalendarContract.Events.EVENT_LOCATION)
-                    while (c.moveToNext()) {
-                        events += CalendarStore.CalEvent(
-                            c.getString(ti) ?: "(без названия)",
-                            c.getLong(ds),
-                            c.getLong(de),
-                            c.getString(lo) ?: ""
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                sysError = "Не удалось прочитать системный календарь: ${e.message}"
-            }
-        }
-
-        // 2) Яндекс Календарь по CalDAV (несколько аккаунтов, если настроены)
-        var caldavNote: String? = null
-        val cdAccounts = CalDavAccounts.fromJson(prefs.getString(Prefs.KEY_CALDAV_ACCOUNTS, null))
-        for (acc in cdAccounts) {
-            try {
-                val cdEvents = CalDavStore.fetchEvents(client, acc.url, acc.user, acc.pass, wideFrom, wideTo)
-                val label = acc.label.ifBlank { acc.user.substringBefore('@') }
-                events += cdEvents.map { it.copy(source = "Яндекс:$label") }
-            } catch (e: Exception) {
-                caldavNote = "Яндекс Календарь «${acc.label.ifBlank { acc.user.substringBefore('@') }}» недоступен: ${e.message ?: e.javaClass.simpleName}"
-            }
-        }
-
-        if (events.isEmpty()) {
-            val hints = mutableListOf<String>()
-            if (sysError != null) hints += sysError
-            if (caldavNote != null) hints += caldavNote
-            if (hints.isEmpty()) {
-                return "Событий в календарях не найдено."
-            }
-            return hints.joinToString("\n")
-        }
-        // раскрываем повторяющиеся события (RRULE) во вхождения, дедуп по (название, начало)
-        val expanded = CalendarStore.expandEvents(events, wideFrom, wideTo)
-        val unique = expanded.distinctBy { it.title to it.start }
-        val (inRange, upcoming, past) = CalendarStore.partitionRange(unique, start, end)
-        val shown: List<CalendarStore.CalEvent> = when {
-            inRange.isNotEmpty() -> inRange.take(40)
-            upcoming.isNotEmpty() -> upcoming.take(20)
-            else -> past.takeLast(20).reversed()
-        }
-        // события карточками, как почта/пуши/SMS — с веткой ответа прямо в чате
-        onEvents(shown.map { e ->
-            EventInfo(
-                "calendar",
-                e.source.ifBlank { "Календарь" },
-                e.title,
-                CalendarStore.formatEventWhen(e),
-                e.start
-            )
-        })
-        val header = when {
-            inRange.isNotEmpty() -> null
-            upcoming.isNotEmpty() -> "В запрошенном диапазоне событий нет — ближайшие будущие:"
-            else -> "В запрошенном диапазоне событий нет — недавние события:"
-        }
-        var text = CalendarStore.formatEvents(shown, start, end, header)
-        if (inRange.isEmpty() || unique.size > inRange.size) {
-            text += "\n(Всего событий в календарях: ${unique.size})"
-        }
-        if (caldavNote != null) text += "\n$caldavNote"
-        if (sysError != null) text += "\n$sysError"
-        return text
-    }
+    private suspend fun readCalendarData(q: String, onEvents: (List<EventInfo>) -> Unit): String =
+        CalendarReader.read(this, q, client, onEvents)
 
     private suspend fun mailDownloadData(query: String, onFiles: (List<FileRef>) -> Unit): String {
         val o = runCatching { JSONObject(query) }.getOrNull()
@@ -3985,31 +3760,8 @@ $mem
             )
         }
 
-    private suspend fun readMailData(q: String, onEvents: (List<EventInfo>) -> Unit): String {
-        val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-        val accounts = MailAccounts.fromJson(prefs.getString(Prefs.KEY_MAIL_ACCOUNTS, null))
-        if (accounts.isEmpty()) return "Почта не настроена: скажи пользователю выполнить команду «настрой почту» (IMAP-аккаунт с паролем приложения)."
-        val count = q.trim().toIntOrNull()?.coerceIn(1, 20) ?: 10
-        val per = maxOf(1, count / accounts.size)
-        return withContext(Dispatchers.IO) {
-            // карточки писем в чате: как пуши и SMS — с веткой ответа, без внешнего приложения
-            val cardEvents = mutableListOf<EventInfo>()
-            val parts = accounts.map { acc ->
-                val res = runCatching { MailStore.fetch(acc.host, acc.port, acc.user, acc.pass, acc.ssl, per, acc.id) }
-                res.fold(
-                    onSuccess = { items ->
-                        cardEvents += items.map { m ->
-                            EventInfo("mail", m.from, m.subject, m.body.take(400), m.at)
-                        }
-                        "### ${acc.user} (${acc.host})\n" + MailStore.formatItems(items)
-                    },
-                    onFailure = { e -> "### ${acc.user}: ОШИБКА — ${e.message ?: e.javaClass.simpleName}" }
-                )
-            }
-            onEvents(cardEvents.sortedBy { it.at })
-            "Почта (аккаунтов: ${accounts.size}, писем карточками: ${cardEvents.size}):\n\n" + parts.joinToString("\n\n")
-        }
-    }
+    private suspend fun readMailData(q: String, onEvents: (List<EventInfo>) -> Unit): String =
+        MailReader.read(this, q, onEvents)
 
     /** fetch_url: только прямой GET полного URL, без сервисных исключений. */
     private suspend fun fetchUrlData(q: String): String {
@@ -4629,6 +4381,19 @@ $mem
         return AlertStore.formatList(AlertStore.load(p0), disabled) { id -> WatchEngine.lastFire(p0, id) }
     }
 
+    private fun buildWatchParam(o: JSONObject): String {
+        val raw = o.opt("param")
+        val p = when (raw) {
+            is JSONObject -> JSONObject(raw.toString())
+            is String -> runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+            else -> JSONObject()
+        }
+        listOf("chat", "count", "at", "repeat", "day", "deadline", "delivery", "target").forEach { key ->
+            if (o.has(key)) p.put(key, o.get(key))
+        }
+        return p.toString()
+    }
+
     private fun alertCreateData(a: IntendedAction): String {
         val p0 = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
         val alerts0 = AlertStore.load(p0)
@@ -4636,22 +4401,53 @@ $mem
         val o = runCatching { org.json.JSONObject(q) }.getOrNull()
         val name = o?.optString("name")?.trim().orEmpty()
         val rule = o?.optString("rule")?.trim() ?: q.trim()
-        if (name.isBlank()) return "Укажи имя оповещения (JSON-поля name, rule, channel, tool, every)."
+        if (name.isBlank()) return "Укажи имя оповещения (name, rule, channel, tool, every/at/deadline, param)."
         val existing = alerts0.firstOrNull { it.name.equals(name, ignoreCase = true) }
         if (existing != null) return "Оповещение «${existing.name}» уже есть — используй alert_edit, чтобы изменить."
-        AlertStore.add(
+        val everyRaw = o?.optInt("every", 0) ?: 0
+        val every = if (everyRaw in 1..14) 15 else everyRaw
+        val watchParam = buildWatchParam(o ?: JSONObject())
+        val channel = AlertStore.normalizeChannel(o?.optString("channel", "push") ?: "push")
+        val tool = o?.optString("tool", "").orEmpty()
+        val probe = AlertDef(0, name, tool, rule, channel, tool, rule, every, watchParam)
+        val kind = AlertSchedule.kind(probe)
+        if (every > 0 && kind != "interval") return "Выбери только один тип расписания: every ИЛИ at/deadline."
+        if (AlertSchedule.params(probe).has("at") && AlertSchedule.deadlineMillis(AlertSchedule.params(probe)) != null) {
+            return "Используй либо at (повтор), либо deadline (одноразово), не оба."
+        }
+        if ((kind == "time" || kind == "deadline") && AlertSchedule.nextTrigger(probe, System.currentTimeMillis()) == null) {
+            return "Некорректное время. Используй at=HH:mm или deadline=ISO с часовым поясом."
+        }
+        if (kind == "deadline" && (AlertSchedule.nextTrigger(probe, System.currentTimeMillis()) ?: 0) <= System.currentTimeMillis()) {
+            return "Дедлайн уже в прошлом. Укажи будущее время."
+        }
+        val delivery = AlertSchedule.delivery(probe)
+        val target = AlertSchedule.deliveryTarget(probe).trim()
+        if (delivery !in setOf("push", "chat") && target.isBlank()) {
+            return "Для внешней доставки укажи target (Telegram chat или email)."
+        }
+        if (delivery !in setOf("push", "chat")) {
+            val payload = "$name|$delivery|$target"
+            if (o?.optBoolean("confirmed", false) != true ||
+                !ActionConfirmation.consume("alert_delivery", payload)) {
+                ActionConfirmation.prepare("alert_delivery", payload)
+                return "Оповещение НЕ создано. Внешняя доставка требует подтверждения: вызови ask_confirm с получателем и каналом, затем повтори alert_create с confirmed=true."
+            }
+        }
+        val created = AlertStore.add(
             p0,
             name = name,
-            tools = o?.optString("tool", "").orEmpty(),
+            tools = tool,
             instructions = rule,
-            watchChannel = AlertStore.normalizeChannel(o?.optString("channel", "push") ?: "push"),
-            watchTool = o?.optString("tool", "") ?: "",
+            watchChannel = channel,
+            watchTool = tool,
             watchRule = rule,
-            watchEvery = o?.optInt("every", 0) ?: 0,
-            watchParam = o?.opt("param")?.toString().orEmpty()
+            watchEvery = every,
+            watchParam = watchParam
         )
+        if (delivery !in setOf("push", "chat")) DeliveryApproval.approve(p0, created)
         TelegramAlertScheduler.sync(applicationContext)
-        return "Оповещение «$name» создано: канал ${AlertStore.channelLabel(AlertStore.load(p0).first { it.name.equals(name, ignoreCase = true) })}, правило — $rule. Включено."
+        return "Оповещение «${created.name}» создано: ${AlertStore.channelLabel(created)}, расписание=$kind, доставка=$delivery. Включено."
     }
 
     private fun alertEditData(a: IntendedAction): String {
@@ -4694,6 +4490,7 @@ $mem
         val sk = alerts0.firstOrNull { it.name.contains(name, ignoreCase = true) }
             ?: return "Оповещение «$name» не найдено."
         AlertStore.remove(p0, sk.id)
+        DeliveryApproval.revoke(p0, sk.id)
         TelegramAlertScheduler.sync(applicationContext)
         return "Оповещение «${sk.name}» удалено."
     }
