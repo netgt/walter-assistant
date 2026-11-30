@@ -53,7 +53,7 @@ object CalendarReader {
         }
 
         var caldavNote: String? = null
-        val cdAccounts = CalDavAccounts.fromJson(prefs.getString(Prefs.KEY_CALDAV_ACCOUNTS, null))
+        val cdAccounts = CalDavAccounts.fromJson(SecurePrefs.read(ctx.applicationContext, prefs, Prefs.KEY_CALDAV_ACCOUNTS, ""))
         for (acc in cdAccounts) {
             try {
                 val cdEvents = CalDavStore.fetchEvents(client, acc.url, acc.user, acc.pass, wideFrom, wideTo)

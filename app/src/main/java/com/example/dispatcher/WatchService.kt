@@ -213,7 +213,7 @@ class WatchService : NotificationListenerService() {
         CoroutineScope(Dispatchers.IO).launch {
             runCatching {
                 DebugLog.log("watch-eval", "пуш из «$appLabel»: текст ${text.take(60)}")
-                val fired = WatchEngine.evaluateForEvent(prefs, client, alerts, WatchEvent("push", appLabel, text, now))
+                val fired = WatchEngine.evaluateForEvent(applicationContext, prefs, client, alerts, WatchEvent("push", appLabel, text, now))
                 DebugLog.log("watch-eval", "сработало оповещений: ${fired.size}")
                 fired.forEach { (alert, text, prompt) -> WatchEngine.deliver(this@WatchService, alert, text, prompt) }
             }

@@ -519,7 +519,7 @@ class MainActivity : ComponentActivity() {
         Log.d("Dispatcher", "Visible launcher apps: ${appIndex.split(", ").size}")
         val ctx = this
         val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-        val storedKey = prefs.getString(Prefs.KEY_API, "") ?: ""
+        val storedKey = SecurePrefs.read(ctx, prefs, Prefs.KEY_API, "")
 
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -553,49 +553,49 @@ class MainActivity : ComponentActivity() {
                 var calendarGranted by remember { mutableStateOf(false) }
                 // настройки почты (IMAP)
                 // почта: несколько IMAP-аккаунтов (Яндекс/Gmail, пароли приложений)
-                var mailAccounts by remember { mutableStateOf(MailAccounts.fromJson(prefs.getString(Prefs.KEY_MAIL_ACCOUNTS, null))) }
+                var mailAccounts by remember { mutableStateOf(MailAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_MAIL_ACCOUNTS, ""))) }
                 // геокодер: отдельный бесплатный ключ (фолбэк — поисковый ключ Яндекса)
                 var geoKey by remember { mutableStateOf(prefs.getString(Prefs.KEY_GEO_KEY, "") ?: "") }
                 var geoUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_GEO_URL, "https://geocode-maps.yandex.ru/v1/") ?: "https://geocode-maps.yandex.ru/v1/") }
                 var locationGranted by remember { mutableStateOf(false) }
                 // календари: системный (разрешение) + несколько Яндекс-аккаунтов по CalDAV
-                var caldavAccounts by remember { mutableStateOf(CalDavAccounts.fromJson(prefs.getString(Prefs.KEY_CALDAV_ACCOUNTS, null))) }
+                var caldavAccounts by remember { mutableStateOf(CalDavAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_CALDAV_ACCOUNTS, ""))) }
                 // Яндекс Диск: WebDAV-аккаунты (логин + пароль приложения) + OAuth-токен для публичных ссылок
-                var diskAccounts by remember { mutableStateOf(DiskAccounts.fromJson(prefs.getString(Prefs.KEY_DISK_ACCOUNTS, null))) }
-                var diskToken by remember { mutableStateOf(prefs.getString(Prefs.KEY_DISK_TOKEN, "") ?: "") }
+                var diskAccounts by remember { mutableStateOf(DiskAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_DISK_ACCOUNTS, ""))) }
+                var diskToken by remember { mutableStateOf(SecurePrefs.read(ctx, prefs, Prefs.KEY_DISK_TOKEN, "")) }
 
                 // миграция одиночных настроек (старых версий) в списки аккаунтов
                 LaunchedEffect(Unit) {
-                    if (prefs.getString(Prefs.KEY_MAIL_ACCOUNTS, null).isNullOrBlank()) {
+                    if (SecurePrefs.read(ctx, prefs, Prefs.KEY_MAIL_ACCOUNTS, "").isBlank()) {
                         val h = prefs.getString(Prefs.KEY_MAIL_HOST, "") ?: ""
                         val u = prefs.getString(Prefs.KEY_MAIL_USER, "") ?: ""
                         val p = prefs.getString(Prefs.KEY_MAIL_PASS, "") ?: ""
                         val port = prefs.getString(Prefs.KEY_MAIL_PORT, "993")?.toIntOrNull() ?: 993
                         val legacy = MailAccounts.fromLegacy(h, port, u, p)
                         if (legacy.isNotEmpty()) {
-                            prefs.edit().putString(Prefs.KEY_MAIL_ACCOUNTS, MailAccounts.toJson(legacy)).apply()
+                            SecurePrefs.write(ctx, prefs, Prefs.KEY_MAIL_ACCOUNTS, MailAccounts.toJson(legacy))
                         }
                         prefs.edit().remove(Prefs.KEY_MAIL_HOST).remove(Prefs.KEY_MAIL_PORT)
                             .remove(Prefs.KEY_MAIL_USER).remove(Prefs.KEY_MAIL_PASS).apply()
-                        mailAccounts = MailAccounts.fromJson(prefs.getString(Prefs.KEY_MAIL_ACCOUNTS, null))
+                        mailAccounts = MailAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_MAIL_ACCOUNTS, ""))
                     }
-                    if (prefs.getString(Prefs.KEY_CALDAV_ACCOUNTS, null).isNullOrBlank()) {
+                    if (SecurePrefs.read(ctx, prefs, Prefs.KEY_CALDAV_ACCOUNTS, "").isBlank()) {
                         val u = prefs.getString(Prefs.KEY_CALDAV_USER, "") ?: ""
                         val p = prefs.getString(Prefs.KEY_CALDAV_PASS, "") ?: ""
                         if (u.isNotBlank() && p.isNotBlank()) {
                             val url = prefs.getString(Prefs.KEY_CALDAV_URL, CalDavStore.DEFAULT_SERVER) ?: CalDavStore.DEFAULT_SERVER
                             val legacy = listOf(CalDavAccount(1L, u.substringBefore('@'), url, u, p))
-                            prefs.edit().putString(Prefs.KEY_CALDAV_ACCOUNTS, CalDavAccounts.toJson(legacy)).apply()
+                            SecurePrefs.write(ctx, prefs, Prefs.KEY_CALDAV_ACCOUNTS, CalDavAccounts.toJson(legacy))
                         }
                         prefs.edit().remove(Prefs.KEY_CALDAV_URL).remove(Prefs.KEY_CALDAV_USER).remove(Prefs.KEY_CALDAV_PASS).apply()
-                        caldavAccounts = CalDavAccounts.fromJson(prefs.getString(Prefs.KEY_CALDAV_ACCOUNTS, null))
+                        caldavAccounts = CalDavAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_CALDAV_ACCOUNTS, ""))
                     }
                 }
                 var alerts by remember { mutableStateOf(AlertStore.load(prefs)) }
                 // Выключенные оповещения хранятся как набор id; по умолчанию все включены.
                 var watchDisabledIds by remember { mutableStateOf(WatchEngine.disabledFromJson(prefs.getString(WatchEngine.KEY_DISABLED, null))) }
                 var searchProvider by remember { mutableStateOf(prefs.getString(Prefs.KEY_SEARCH_PROVIDER, "ddg") ?: "ddg") }
-                var yandexKey by remember { mutableStateOf(prefs.getString(Prefs.KEY_YANDEX_KEY, "") ?: "") }
+                var yandexKey by remember { mutableStateOf(SecurePrefs.read(ctx, prefs, Prefs.KEY_YANDEX_KEY, "")) }
                 var yandexUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_YANDEX_URL, YANDEX_SEARCH_URL) ?: YANDEX_SEARCH_URL) }
                 var streamTick by remember { mutableStateOf(0) }
                 var isStreaming by remember { mutableStateOf(false) }
@@ -702,6 +702,12 @@ class MainActivity : ComponentActivity() {
                     mutableStateOf(loadAllThreads(prefs).mapValues { (_, list) ->
                         list.map { if (it.askConfirm != null || it.planInput) it.copy(resumeMsgs = null) else it }
                     })
+                }
+                // разовая миграция полной истории в Room/FTS5 (основной чат + ветки)
+                LaunchedEffect(Unit) {
+                    withContext(Dispatchers.IO) {
+                        HistoryStore.ensureInitialized(ctx, prefs, messages.toList(), threads.toMap())
+                    }
                 }
                 var memoryState by remember { mutableStateOf(MemoryStore.load(prefs)) }
                 val expandedKeys = remember { mutableStateListOf<String>() }
@@ -848,6 +854,7 @@ class MainActivity : ComponentActivity() {
                         .putString(Prefs.KEY_MESSAGES, arr.toString())
                         .putString(Prefs.KEY_LAST, lastUser)
                         .apply()
+                    HistoryStore.syncMain(ctx, messages)
                 }
 
                 // Все фоновые инструменты исполняет только BackgroundAlertWorker через WorkManager.
@@ -944,7 +951,7 @@ class MainActivity : ComponentActivity() {
                         }
                         "search.key" -> {
                             yandexKey = v
-                            prefs.edit().putString(Prefs.KEY_YANDEX_KEY, v).apply()
+                            prefs.edit().putString(Prefs.KEY_YANDEX_KEY, SecurePrefs.encrypt(ctx, v)).apply()
                         }
                         "search.url" -> {
                             yandexUrl = v
@@ -960,14 +967,14 @@ class MainActivity : ComponentActivity() {
                         }
                         "oauth" -> {
                             diskToken = v
-                            prefs.edit().putString(Prefs.KEY_DISK_TOKEN, v).apply()
+                            prefs.edit().putString(Prefs.KEY_DISK_TOKEN, SecurePrefs.encrypt(ctx, v)).apply()
                         }
                     }
                     // редактирование данных аккаунта: ключи mail.N.* / caldav.N.* / disk.N.*
                     if (key.startsWith("mail.")) {
                         val p = key.split('.')
                         val i = p.getOrNull(1)?.toIntOrNull() ?: return
-                        val list = MailAccounts.fromJson(prefs.getString(Prefs.KEY_MAIL_ACCOUNTS, null)).toMutableList()
+                        val list = MailAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_MAIL_ACCOUNTS, "")).toMutableList()
                         if (i < list.size) {
                             val a = list[i]
                             list[i] = when (p.getOrNull(2)) {
@@ -988,12 +995,12 @@ class MainActivity : ComponentActivity() {
                                 else -> a
                             }
                             mailAccounts = list
-                            prefs.edit().putString(Prefs.KEY_MAIL_ACCOUNTS, MailAccounts.toJson(list)).apply()
+                            prefs.edit().putString(Prefs.KEY_MAIL_ACCOUNTS, SecurePrefs.encrypt(ctx, MailAccounts.toJson(list))).apply()
                         }
                     } else if (key.startsWith("caldav.")) {
                         val p = key.split('.')
                         val i = p.getOrNull(1)?.toIntOrNull() ?: return
-                        val list = CalDavAccounts.fromJson(prefs.getString(Prefs.KEY_CALDAV_ACCOUNTS, null)).toMutableList()
+                        val list = CalDavAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_CALDAV_ACCOUNTS, "")).toMutableList()
                         if (i < list.size) {
                             val a = list[i]
                             list[i] = when (p.getOrNull(2)) {
@@ -1004,12 +1011,12 @@ class MainActivity : ComponentActivity() {
                                 else -> a
                             }
                             caldavAccounts = list
-                            prefs.edit().putString(Prefs.KEY_CALDAV_ACCOUNTS, CalDavAccounts.toJson(list)).apply()
+                            prefs.edit().putString(Prefs.KEY_CALDAV_ACCOUNTS, SecurePrefs.encrypt(ctx, CalDavAccounts.toJson(list))).apply()
                         }
                     } else if (key.startsWith("disk.")) {
                         val p = key.split('.')
                         val i = p.getOrNull(1)?.toIntOrNull() ?: return
-                        val list = DiskAccounts.fromJson(prefs.getString(Prefs.KEY_DISK_ACCOUNTS, null)).toMutableList()
+                        val list = DiskAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_DISK_ACCOUNTS, "")).toMutableList()
                         if (i < list.size) {
                             val a = list[i]
                             list[i] = when (p.getOrNull(2)) {
@@ -1019,7 +1026,7 @@ class MainActivity : ComponentActivity() {
                                 else -> a
                             }
                             diskAccounts = list
-                            prefs.edit().putString(Prefs.KEY_DISK_ACCOUNTS, DiskAccounts.toJson(list)).apply()
+                            prefs.edit().putString(Prefs.KEY_DISK_ACCOUNTS, SecurePrefs.encrypt(ctx, DiskAccounts.toJson(list))).apply()
                         }
                     }
                 }
@@ -1037,7 +1044,7 @@ class MainActivity : ComponentActivity() {
                                 val smtpPort = values.getOrElse(5) { "465" }.trim().toIntOrNull() ?: 465
                                 val next = MailAccounts.add(mailAccounts, host, port, user, pass, true, smtpHost, smtpPort)
                                 mailAccounts = next
-                                prefs.edit().putString(Prefs.KEY_MAIL_ACCOUNTS, MailAccounts.toJson(next)).apply()
+                                prefs.edit().putString(Prefs.KEY_MAIL_ACCOUNTS, SecurePrefs.encrypt(ctx, MailAccounts.toJson(next))).apply()
                             }
                         }
                         "read_calendar" -> {
@@ -1048,7 +1055,7 @@ class MainActivity : ComponentActivity() {
                             if (url.isNotBlank() && user.isNotBlank() && pass.isNotBlank()) {
                                 val next = CalDavAccounts.add(caldavAccounts, label, url, user, pass)
                                 caldavAccounts = next
-                                prefs.edit().putString(Prefs.KEY_CALDAV_ACCOUNTS, CalDavAccounts.toJson(next)).apply()
+                                prefs.edit().putString(Prefs.KEY_CALDAV_ACCOUNTS, SecurePrefs.encrypt(ctx, CalDavAccounts.toJson(next))).apply()
                             }
                         }
                         "disk_list" -> {
@@ -1058,7 +1065,7 @@ class MainActivity : ComponentActivity() {
                             if (user.isNotBlank() && pass.isNotBlank()) {
                                 val next = DiskAccounts.add(diskAccounts, server, user, pass)
                                 diskAccounts = next
-                                prefs.edit().putString(Prefs.KEY_DISK_ACCOUNTS, DiskAccounts.toJson(next)).apply()
+                                prefs.edit().putString(Prefs.KEY_DISK_ACCOUNTS, SecurePrefs.encrypt(ctx, DiskAccounts.toJson(next))).apply()
                             }
                         }
                     }
@@ -1916,7 +1923,7 @@ class MainActivity : ComponentActivity() {
                     if (parts.size == 3) {
                         val event = WatchEvent(parts[0], parts[1], parts[2], System.currentTimeMillis())
                         DebugLog.log("e2e-watch", "алертов=${alerts.size}, key=${apiKey.take(4)}, state=${alerts.map { WatchEngine.usesFileState(it) }}")
-                        val fired = WatchEngine.evaluateForEvent(prefs, client, alerts, event)
+                        val fired = WatchEngine.evaluateForEvent(ctx, prefs, client, alerts, event)
                         DebugLog.log("e2e-watch", "сработало=${fired.size}")
                         fired.forEach { (alert, text, prompt) ->
                             WatchEngine.deliver(this@MainActivity, alert, text, prompt)
@@ -2160,17 +2167,17 @@ class MainActivity : ComponentActivity() {
                             TERMINAL_TOOLS,
                             LOCAL_TOOLS,
                             prefs.getString(Prefs.KEY_SEARCH_PROVIDER, "ddg") ?: "ddg",
-                            prefs.getString(Prefs.KEY_YANDEX_KEY, "") ?: "",
+                            SecurePrefs.read(ctx, prefs, Prefs.KEY_YANDEX_KEY, ""),
                             prefs.getString(Prefs.KEY_YANDEX_URL, YANDEX_SEARCH_URL) ?: YANDEX_SEARCH_URL,
                             prefs.getString(Prefs.KEY_GEO_KEY, "") ?: "",
                             prefs.getString(Prefs.KEY_GEO_URL, "https://geocode-maps.yandex.ru/v1/") ?: "https://geocode-maps.yandex.ru/v1/",
                             locationGranted,
                             calendarGranted,
                             allFilesAccess,
-                            MailAccounts.fromJson(prefs.getString(Prefs.KEY_MAIL_ACCOUNTS, null)),
-                            CalDavAccounts.fromJson(prefs.getString(Prefs.KEY_CALDAV_ACCOUNTS, null)),
-                            DiskAccounts.fromJson(prefs.getString(Prefs.KEY_DISK_ACCOUNTS, null)),
-                            prefs.getString(Prefs.KEY_DISK_TOKEN, "") ?: ""
+                            MailAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_MAIL_ACCOUNTS, "")),
+                            CalDavAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_CALDAV_ACCOUNTS, "")),
+                            DiskAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_DISK_ACCOUNTS, "")),
+                            SecurePrefs.read(ctx, prefs, Prefs.KEY_DISK_TOKEN, "")
                         )
                     }
                 )
@@ -2182,7 +2189,7 @@ class MainActivity : ComponentActivity() {
                         apiKey = apiKey,
                         onModelSave = { url, key ->
                             prefs.edit().putString(Prefs.KEY_BASE_URL, url).apply()
-                            prefs.edit().putString(Prefs.KEY_API, key).apply()
+                            prefs.edit().putString(Prefs.KEY_API, SecurePrefs.encrypt(ctx, key)).apply()
                             apiUrl = url
                             apiKey = key
                         },
@@ -2681,6 +2688,7 @@ class MainActivity : ComponentActivity() {
         msgs.forEach { arr.put(msgToJson(it)) }
         obj.put(key, arr)
         prefs.edit().putString(Prefs.KEY_THREADS, obj.toString()).apply()
+        HistoryStore.syncThread(applicationContext, prefs, key, msgs)
     }
 
     private fun buildRows(
@@ -3946,7 +3954,7 @@ $mem
         val o = runCatching { JSONObject(query) }.getOrNull()
             ?: return "Для mail_download нужен JSON: accountId, uid, attachment; to — папка назначения."
         val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-        val accounts = MailAccounts.fromJson(prefs.getString(Prefs.KEY_MAIL_ACCOUNTS, null))
+        val accounts = MailAccounts.fromJson(SecurePrefs.read(this, prefs, Prefs.KEY_MAIL_ACCOUNTS, ""))
         val accountIdRaw = o.optString("accountId")
         val accountId = accountIdRaw.toLongOrNull() ?: 0L
         val account = o.optString("account").ifBlank {
@@ -4000,7 +4008,7 @@ $mem
             return "Письмо НЕ отправлено. Сначала вызови ask_confirm с темой, получателем и вложениями. После текстового «подтверди» повтори mail_send с confirmed=true."
         }
         val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-        val accounts = MailAccounts.fromJson(prefs.getString(Prefs.KEY_MAIL_ACCOUNTS, null))
+        val accounts = MailAccounts.fromJson(SecurePrefs.read(this, prefs, Prefs.KEY_MAIL_ACCOUNTS, ""))
         val accountIdRaw = o.optString("accountId")
         val accountId = accountIdRaw.toLongOrNull() ?: 0L
         val account = o.optString("account").ifBlank {
@@ -4211,8 +4219,10 @@ $mem
     }
 
 
-    private fun yandexApiKey(): String = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-        .getString(Prefs.KEY_YANDEX_KEY, "") ?: ""
+    private fun yandexApiKey(): String {
+        val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+        return SecurePrefs.read(this, prefs, Prefs.KEY_YANDEX_KEY, "").trim()
+    }
 
     /** Ключ геокодера: отдельный бесплатный ключ, фолбэк — поисковый ключ Яндекса. */
     private fun geoApiKey(): String {
@@ -4524,10 +4534,10 @@ $mem
     // ─── Яндекс Диск (WebDAV-аккаунты; OAuth-токен — только публичные ссылки) ───
 
     private fun diskAccounts(): List<DiskAccount> =
-        DiskAccounts.fromJson(getSharedPreferences(Prefs.NAME, MODE_PRIVATE).getString(Prefs.KEY_DISK_ACCOUNTS, null))
+        DiskAccounts.fromJson(SecurePrefs.read(this, getSharedPreferences(Prefs.NAME, MODE_PRIVATE), Prefs.KEY_DISK_ACCOUNTS, ""))
 
-    private fun diskToken(): String = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-        .getString(Prefs.KEY_DISK_TOKEN, "")?.trim().orEmpty()
+    private fun diskToken(): String =
+        SecurePrefs.read(this, getSharedPreferences(Prefs.NAME, MODE_PRIVATE), Prefs.KEY_DISK_TOKEN, "").trim()
 
     /** Содержимое папки на Диске (query — путь; пусто — корень); карточками, папку можно открыть тапом. */
     private suspend fun diskListData(q: String, onFiles: (List<FileRef>) -> Unit): String {
@@ -4740,7 +4750,7 @@ $mem
     private suspend fun webSearchData(q: String, onEngine: (String) -> Unit = {}): String {
         if (q.isBlank()) return "Не указан поисковый запрос."
         val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-        val yandexKey = prefs.getString(Prefs.KEY_YANDEX_KEY, "")?.trim().orEmpty()
+        val yandexKey = SecurePrefs.read(this, prefs, Prefs.KEY_YANDEX_KEY, "").trim()
         val yandexUrl = prefs.getString(Prefs.KEY_YANDEX_URL, YANDEX_SEARCH_URL) ?: YANDEX_SEARCH_URL
 
         fun empty(s: String): Boolean = s.contains("ничего не найдено") || s.startsWith("Поиск не удался") ||
@@ -5021,13 +5031,14 @@ $mem
         "find_files"  -> findData(a.query ?: "", onFiles)
         "read_system_prompt" -> readSystemPromptData()
         "search_history" -> withContext(Dispatchers.IO) {
-            val main = loadMessages(getSharedPreferences(Prefs.NAME, MODE_PRIVATE))
-            val withoutCurrent = if (main.lastOrNull()?.fromUser == true) main.dropLast(1) else main
-            HistorySearch.format(
-                withoutCurrent,
-                loadAllThreads(getSharedPreferences(Prefs.NAME, MODE_PRIVATE)),
-                a.query ?: ""
-            )
+            val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+            val main = loadMessages(prefs)
+            val threads = loadAllThreads(prefs)
+            HistoryStore.ensureInitialized(this@MainActivity, prefs, main, threads)
+            val mainCount = main.size
+            val hits = HistoryStore.search(this@MainActivity, a.query ?: "")
+                .filterNot { it.source == "Основной чат" && it.index == mainCount && it.fromUser }
+            HistorySearch.formatHits(a.query ?: "", hits, HistoryStore.count(this@MainActivity))
         }
         "web_search" -> webSearchData(a.query ?: "") { st -> onStatus(st) }
         "read_calendar" -> readCalendarData(a.query ?: "неделя", onEvents)

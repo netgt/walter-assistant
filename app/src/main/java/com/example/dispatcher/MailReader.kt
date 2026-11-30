@@ -8,7 +8,7 @@ import kotlinx.coroutines.withContext
 object MailReader {
     suspend fun read(ctx: Context, q: String, onEvents: (List<EventInfo>) -> Unit = {}): String {
         val prefs = ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
-        val accounts = MailAccounts.fromJson(prefs.getString(Prefs.KEY_MAIL_ACCOUNTS, null))
+        val accounts = MailAccounts.fromJson(SecurePrefs.read(ctx.applicationContext, prefs, Prefs.KEY_MAIL_ACCOUNTS, ""))
         if (accounts.isEmpty()) return "Почта не настроена: скажи пользователю выполнить команду «настрой почту» (IMAP-аккаунт с паролем приложения)."
         val count = q.trim().toIntOrNull()?.coerceIn(1, 20) ?: 10
         val per = maxOf(1, count / accounts.size)

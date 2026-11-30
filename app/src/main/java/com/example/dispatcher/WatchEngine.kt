@@ -310,13 +310,14 @@ object WatchEngine {
 
     /** Оценивает все подходящие оповещения по одному новому событию. */
     suspend fun evaluateForEvent(
+        ctx: android.content.Context,
         prefs: SharedPreferences,
         client: OkHttpClient,
         alerts: List<AlertDef>,
         event: WatchEvent
     ): List<Triple<AlertDef, String, String?>> {
         val fired = mutableListOf<Triple<AlertDef, String, String?>>()
-        val key = prefs.getString(Prefs.KEY_API, "")?.trim().orEmpty()
+        val key = SecurePrefs.read(ctx, prefs, Prefs.KEY_API, "").trim()
         if (key.isBlank()) return fired
         val baseUrl = prefs.getString(Prefs.KEY_BASE_URL, "https://api.deepseek.com/chat/completions")
             ?: "https://api.deepseek.com/chat/completions"
