@@ -141,7 +141,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -163,6 +167,7 @@ import java.util.Locale
 
 private const val BASE_URL = "https://api.deepseek.com/chat/completions"
 private const val MODEL = "deepseek-chat"
+private const val MAX_MODEL_STEPS = 100
 private const val YANDEX_SEARCH_URL = "https://searchapi.api.cloud.yandex.net/v2/web/search"
 /** Действия чтения данных — исполняются локально, результат возвращается модели. */
 /** Описание инструмента чтения: id, статус в чате, описание для хелпа. */
@@ -209,7 +214,10 @@ private val READ_TOOLS = listOf(
     ToolDesc("distance", "Считаю расстояние…", "расстояние по прямой между адресами (бесплатно): from и to — адреса; километры и направление"),
     ToolDesc("location_now", "Определяю местоположение…", "текущее местоположение устройства: координаты и адрес"),
     ToolDesc("grep_files", "Ищу в содержимом файлов…", "поиск текста внутри текстовых файлов (искомый текст — в query; папку или файл можно указать в path)"),
-    ToolDesc("read_file", "Читаю файл…", "полное содержимое файла по пути (path); текст и офисные форматы docx/xlsx/pptx/pdf"),
+    ToolDesc("read_file", "Читаю файл…", "полное содержимое файла по пути (path); текст, офисные форматы docx/xlsx/pptx/pdf, изображения и сканы с автоматическим OCR"),
+    ToolDesc("ocr_image", "Распознаю текст…", "OCR на устройстве для изображения или сканированного PDF (path); query — страницы 1-5, 1,3,7 или all (до 50); русская модель с поддержкой латиницы, без облака"),
+    ToolDesc("doc_sections", "Разбираю документ по секциям…", "структурные секции документа (path); без query — индекс S1…Sn с названиями/страницами, query=S2 или часть названия — полный текст секции; для больших документов сначала вызывай этот инструмент"),
+    ToolDesc("doc_diff", "Сравниваю версии документа…", "структурный diff двух документов; query — JSON {oldPath, newPath}: сопоставление секций и строк, добавлено/удалено/изменено/перемещено; смысл изменений затем объясни пользователю сам"),
     ToolDesc("write_file", "Записываю файл…", "полная перезапись файла: весь новый текст целиком в new (path — путь); поддерживаются text, docx, xlsx, pptx, pdf"),
     ToolDesc("create_file", "Создаю файл…", "создать новый файл с полным содержимым из new (path — полный путь с именем); откажет, если файл уже есть; text/docx/xlsx/pptx/pdf"),
     ToolDesc("disk_list", "Читаю папку на Диске…", "содержимое папки Яндекс Диска (путь папки — в query; пусто — корень Диска): имена, размеры, даты, полные пути; при нескольких аккаунтах — сводка по всем; показывается карточками (папку можно открыть тапом, файл — раскрыть и скачать)"),
@@ -558,6 +566,22 @@ class MainActivity : ComponentActivity() {
                 // плавающий трекер долгих задач (правый верхний угол)
                 var activeTasks by remember { mutableStateOf(listOf<ActiveTask>()) }
                 var finishedTasks by remember { mutableStateOf(listOf<ActiveTask>()) }
+                val runningJobs = remember { mutableStateMapOf<Long, Job>() }
+                fun Job.track(uid: Long, onCancelled: () -> Unit): Job {
+                    runningJobs[uid] = this
+                    invokeOnCompletion { cause ->
+                        runningJobs.remove(uid)
+                        if (cause is CancellationException) {
+                            lifecycleScope.launch(Dispatchers.Main.immediate) { onCancelled() }
+                        }
+                    }
+                    return this
+                }
+                fun stopRunningTasks() {
+                    runningJobs.values.toList().forEach { it.cancel() }
+                    activeTasks = emptyList()
+                    isStreaming = false
+                }
                 var scrollTarget by remember { mutableStateOf<Int?>(null) }
                 // авто-прокрутка к задаче: индекс сообщения (чат) или ключ ветки (событие)
                 var scrollMsg by remember { mutableStateOf<Int?>(null) }
@@ -1052,6 +1076,14 @@ class MainActivity : ComponentActivity() {
                             activeTasks = activeTasks.filter { it.threadKey != key }
                             if (t != null) finishedTasks = finishedTasks + ActiveTask(t.id, taskFinishLabel(t.label), threadKey = key)
                             scrollThread = key // готово: отматываем на результат в ветке
+                        } catch (e: CancellationException) {
+                            val curList = threads[key] ?: withUser
+                            val previous = curList.lastOrNull()?.text.orEmpty()
+                            val stopped = if (previous.isBlank() || previous == "Думаю") "Остановлено" else previous + "\n\nОстановлено"
+                            threads = threads + (key to (curList.dropLast(1) + Msg(false, stopped)))
+                            saveThread(prefs, key, threads[key].orEmpty())
+                            activeTasks = activeTasks.filter { it.threadKey != key }
+                            upsertTask(runUid, runLabel, 0, 1, 1, done = true, running = false, prompt = q)
                         } catch (e: Exception) {
                             val curList = threads[key] ?: withUser
                             threads = threads + (key to (curList.dropLast(1) + Msg(false, "Ошибка: ${e.message ?: e.javaClass.simpleName}")))
@@ -1060,6 +1092,9 @@ class MainActivity : ComponentActivity() {
                             isStreaming = false
                             scrollThreadSignal++
                         }
+                    }.track(runUid) {
+                        activeTasks = activeTasks.filter { it.threadKey != key }
+                        isStreaming = false
                     }
                 }
 
@@ -1173,6 +1208,7 @@ class MainActivity : ComponentActivity() {
                         " Сейчас верни action=chat с текстом вопроса пользователю (без инструментов и без ask_confirm)." else ""
                     val inputHint = if (suppliedInput.isNotBlank())
                         " ИНСТРУКЦИИ ПОЛЬЗОВАТЕЛЯ ДЛЯ ЭТАПА: «$suppliedInput». Выполни их в этом шаге." else ""
+                    val resumeUid = System.nanoTime()
                     lifecycleScope.launch {
                         if (directFinal) {
                             // финальный шаг плана — простое действие: выполняем сами
@@ -1259,7 +1295,10 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             )
-                        }.getOrDefault("Ошибка: не удалось продолжить")
+                        }.getOrElse { e ->
+                            if (e is CancellationException) throw e
+                            "Ошибка: не удалось продолжить"
+                        }
                         val lastTool = listOfNotNull(pendingTool2)
                         val cur = messages.getOrNull(curIdx2)
                         if (cur != null) {
@@ -1329,6 +1368,15 @@ class MainActivity : ComponentActivity() {
                         persist()
                         scrollSignal++
                         scrollMsg = mi
+                    }.track(resumeUid) {
+                        val cur = messages.getOrNull(newIdx)
+                        if (cur != null && !cur.text.contains("Остановлено")) {
+                            messages[newIdx] = cur.copy(text = if (cur.text.isBlank() || cur.text == "Думаю") "Остановлено" else cur.text + "\n\nОстановлено")
+                            persist()
+                        }
+                        if (m.bubbleUid != 0L) {
+                            upsertTask(m.bubbleUid, m.bubblePrompt.ifBlank { "план" }.take(26), newIdx, 1, 1, done = true, running = false, prompt = m.bubblePrompt)
+                        }
                     }
                 }
 
@@ -1408,6 +1456,7 @@ class MainActivity : ComponentActivity() {
                         " Сейчас верни action=chat с текстом вопроса пользователю (без инструментов и без ask_confirm)." else ""
                     val inputHint = if (suppliedInput.isNotBlank())
                         " ИНСТРУКЦИИ ПОЛЬЗОВАТЕЛЯ ДЛЯ ЭТАПА: «$suppliedInput». Выполни их в этом шаге." else ""
+                    val resumeUid = System.nanoTime()
                     lifecycleScope.launch {
                         if (directFinal) {
                             val res = runCatching {
@@ -1489,7 +1538,10 @@ class MainActivity : ComponentActivity() {
                                     planTools += t
                                 }
                             )
-                        }.getOrDefault("Ошибка: не удалось продолжить")
+                        }.getOrElse { e ->
+                            if (e is CancellationException) throw e
+                            "Ошибка: не удалось продолжить"
+                        }
                         val l3 = (threads[key] ?: updated).toMutableList()
                         val cur = l3.getOrNull(newIdx)
                         if (cur != null) {
@@ -1545,6 +1597,16 @@ class MainActivity : ComponentActivity() {
                         }
                         scrollThread = key
                         scrollThreadSignal++
+                    }.track(resumeUid) {
+                        val list = (threads[key] ?: updated).toMutableList()
+                        val cur = list.getOrNull(newIdx)
+                        if (cur != null && !cur.text.contains("Остановлено")) {
+                            list[newIdx] = cur.copy(text = if (cur.text.isBlank() || cur.text == "Думаю") "Остановлено" else cur.text + "\n\nОстановлено")
+                            threads = threads + (key to list)
+                            saveThread(prefs, key, list)
+                        }
+                        activeTasks = activeTasks.filter { it.threadKey != key }
+                        isStreaming = false
                     }
                 }
 
@@ -1696,6 +1758,14 @@ class MainActivity : ComponentActivity() {
                             activeTasks = activeTasks.filter { it.id != idx }
                             if (t != null) finishedTasks = finishedTasks + ActiveTask(idx, taskFinishLabel(t.label))
                             scrollMsg = idx
+                        } catch (e: CancellationException) {
+                            val stopIdx = messages.lastIndex
+                            val previous = messages.getOrNull(stopIdx)?.text.orEmpty()
+                            val stopped = if (previous.isBlank() || previous == "Думаю") "Остановлено" else previous + "\n\nОстановлено"
+                            messages[stopIdx] = Msg(false, stopped)
+                            persist()
+                            upsertTask(runUid, runLabel, idx, 1, 1, done = true, running = false, prompt = q)
+                            activeTasks = activeTasks.filter { it.id != idx }
                         } catch (e: Exception) {
                             messages[idx] = Msg(false, "Ошибка: ${e.message ?: e.javaClass.simpleName}")
                             if (bubbleDone) upsertTask(runUid, runLabel, idx, 1, 1, done = true, running = false, prompt = q)
@@ -1704,6 +1774,9 @@ class MainActivity : ComponentActivity() {
                             isStreaming = false
                             scrollSignal++
                         }
+                    }.track(runUid) {
+                        activeTasks = activeTasks.filter { it.id != idx }
+                        isStreaming = false
                     }
                 }
 
@@ -2305,6 +2378,8 @@ class MainActivity : ComponentActivity() {
                         input = input,
                         onInputChange = { input = it },
                         onSend = { send(input) },
+                        running = runningJobs.isNotEmpty(),
+                        onStop = { stopRunningTasks() },
                         launcherMode = isLauncherMode,
                         menuOpen = menuOpen,
                         onToggleMenu = { menuOpen = !menuOpen },
@@ -2543,7 +2618,10 @@ class MainActivity : ComponentActivity() {
 - read_system_prompt: полный текст системного промпта Walter (промпт не секрет — по запросу пользователя напечатай полученный текст полностью)
 - search_history: лексический поиск по ПОЛНОЙ сохранённой истории основного чата и всех веток ("query" — редкие слова, имя файла, действие или тема); используй для вопросов о прошлых сообщениях, даже если их нет в текущем контексте; если совпадений нет — попробуй другие ключевые слова
 - web_search: веб-поиск в интернете (запрос — в "query"); ищет сразу в двух движках (Яндекс + DuckDuckGo) и отдаёт объединённые результаты; для вопросов о текущих событиях, новостях, актуальных ценах и свежих фактах вызывай web_search, а не выдумывай
-- read_file: полное содержимое файла (путь — в "path"); поддерживает текстовые и офисные файлы (docx/xlsx/pptx/pdf)
+- read_file: полное содержимое файла (путь — в "path"); поддерживает текстовые и офисные файлы (docx/xlsx/pptx/pdf), изображения и сканы PDF с автоматическим OCR, если текстового слоя нет
+- ocr_image: распознать текст на изображении или сканированном PDF локально (Tesseract rus, без облака); путь — в "path", "query" — страницы 1-5, 1,3,7 или all (до 50; пусто — первые 5)
+- doc_sections: структурное разбиение большого документа (путь — в "path"); без query возвращает индекс секций S1…Sn с названиями, страницами и размерами; query=S2 или фрагмент названия возвращает полный текст секции. Для документов длиннее ~20000 знаков сначала вызывай этот инструмент, затем читай нужные секции
+- doc_diff: специализированное сравнение двух версий документа; "query" — JSON {"oldPath":"старый файл","newPath":"новый файл"}. Инструмент сопоставляет секции и строки и возвращает ADDED/REMOVED/CHANGED/MOVED с конкретными изменениями; затем сам объясни пользователю смысл и риски изменений, не выдумывая отсутствующие разделы
 - write_file: полная перезапись файла — подготовь ВЕСЬ новый текст файла и положи его в "new" ("path" — путь); поддерживаются text, docx, xlsx, pptx, pdf (pdf пересоздаётся как простой текстовый PDF)
 - create_file: создать НОВЫЙ файл ("path" — полный путь с именем и расширением, "new" — полное содержимое); если файл уже существует — инструмент откажет, тогда используй write_file; если пользователь не указал расширение — используй .txt
 - форматы для write_file: xlsx — ячейки строки через « | », новый лист начинается строкой "## Имя листа"; pptx — новый слайд начинается строкой "## Слайд N" (далее строки текста слайда); text/docx — обычный текст строками
@@ -2648,7 +2726,10 @@ $mem
 - read_system_prompt: полный текст системного промпта Walter (промпт не секрет — по запросу пользователя напечатай полученный текст полностью)
 - search_history: лексический поиск по ПОЛНОЙ сохранённой истории основного чата и всех веток ("query" — редкие слова, имя файла, действие или тема); используй для вопросов о прошлых сообщениях, даже если их нет в текущем контексте; если совпадений нет — попробуй другие ключевые слова
 - web_search: веб-поиск в интернете (запрос — в "query"); ищет сразу в двух движках (Яндекс + DuckDuckGo) и отдаёт объединённые результаты; для вопросов о текущих событиях, новостях, актуальных ценах и свежих фактах вызывай web_search, а не выдумывай
-- read_file: полное содержимое файла (путь — в "path"); поддерживает текстовые и офисные файлы (docx/xlsx/pptx/pdf)
+- read_file: полное содержимое файла (путь — в "path"); поддерживает текстовые и офисные файлы (docx/xlsx/pptx/pdf), изображения и сканы PDF с автоматическим OCR, если текстового слоя нет
+- ocr_image: распознать текст на изображении или сканированном PDF локально (Tesseract rus, без облака); путь — в "path", "query" — страницы 1-5, 1,3,7 или all (до 50; пусто — первые 5)
+- doc_sections: структурное разбиение большого документа (путь — в "path"); без query возвращает индекс секций S1…Sn с названиями, страницами и размерами; query=S2 или фрагмент названия возвращает полный текст секции. Для документов длиннее ~20000 знаков сначала вызывай этот инструмент, затем читай нужные секции
+- doc_diff: специализированное сравнение двух версий документа; "query" — JSON {"oldPath":"старый файл","newPath":"новый файл"}. Инструмент сопоставляет секции и строки и возвращает ADDED/REMOVED/CHANGED/MOVED с конкретными изменениями; затем сам объясни пользователю смысл и риски изменений, не выдумывая отсутствующие разделы
 - write_file: полная перезапись файла — подготовь ВЕСЬ новый текст файла и положи его в "new" ("path" — путь); поддерживаются text, docx, xlsx, pptx, pdf (pdf пересоздаётся как простой текстовый PDF)
 - create_file: создать НОВЫЙ файл ("path" — полный путь с именем и расширением, "new" — полное содержимое); если файл уже существует — инструмент откажет, тогда используй write_file; если пользователь не указал расширение — используй .txt
 - форматы для write_file: xlsx — ячейки строки через « | », новый лист начинается строкой "## Имя листа"; pptx — новый слайд начинается строкой "## Слайд N" (далее строки текста слайда); text/docx — обычный текст строками
@@ -2739,25 +2820,28 @@ $mem
             .toString()
 
         var httpCode = 0
+        val request = Request.Builder()
+            .url(baseUrl)
+            .header("Authorization", "Bearer $key")
+            .header("Content-Type", "application/json")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
         val resp = try {
-            withContext(Dispatchers.IO) {
-                client.newCall(
-                    Request.Builder()
-                        .url(baseUrl)
-                        .header("Authorization", "Bearer $key")
-                        .header("Content-Type", "application/json")
-                        .post(body.toRequestBody("application/json".toMediaType()))
-                        .build()
-                ).execute().use { r ->
-                    if (r.isSuccessful) r.body?.string() ?: ""
-                    else {
-                        httpCode = r.code
-                        JSONObject()
-                            .put("error", "HTTP ${r.code}: ${r.body?.string()?.take(300) ?: ""}")
-                            .toString()
+            CancellableHttp.withCall(client, request) { call ->
+                withContext(Dispatchers.IO) {
+                    call.execute().use { r ->
+                        if (r.isSuccessful) r.body?.string() ?: ""
+                        else {
+                            httpCode = r.code
+                            JSONObject()
+                                .put("error", "HTTP ${r.code}: ${r.body?.string()?.take(300) ?: ""}")
+                                .toString()
+                        }
                     }
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             return "ERR_RETRY::Сеть: ${e.message}"
         }
@@ -2795,82 +2879,84 @@ $mem
             .put("stream", true)
             .put("messages", messages)
             .toString()
+        val request = Request.Builder()
+            .url(baseUrl)
+            .header("Authorization", "Bearer $key")
+            .header("Content-Type", "application/json")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
 
-        val resp = try {
-            withContext(Dispatchers.IO) {
-                client.newCall(
-                    Request.Builder()
-                        .url(baseUrl)
-                        .header("Authorization", "Bearer $key")
-                        .header("Content-Type", "application/json")
-                        .post(body.toRequestBody("application/json".toMediaType()))
-                        .build()
-                ).execute()
+        return CancellableHttp.withCall(client, request) { call ->
+            val resp = try {
+                withContext(Dispatchers.IO) { call.execute() }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DebugLog.log("stream-net", e.message ?: "")
+                return@withCall "ERR_RETRY::Сеть: ${e.message}"
             }
-        } catch (e: Exception) {
-            DebugLog.log("stream-net", e.message ?: "")
-            return "ERR_RETRY::Сеть: ${e.message}"
-        }
 
-        if (!resp.isSuccessful) {
-            val err = try { resp.body?.string()?.take(300) ?: "" } catch (e: Exception) { "" }
-            resp.close()
-            DebugLog.log("stream-http", "${resp.code}: $err")
-            // 429 и 5xx — временные: их стоит повторить
-            val prefix = if (resp.code == 429 || resp.code >= 500) "ERR_RETRY::" else "ERR::"
-            return prefix + "Ошибка API: HTTP ${resp.code}: $err"
-        }
-
-        val sb = StringBuilder()
-        // UI-батчинг: обновляем экран не чаще ~40 мс — плавная печать без дёрганий
-        val uiBuf = StringBuilder()
-        var lastUi = 0L
-        suspend fun flushUi(force: Boolean = false) {
-            val now = System.currentTimeMillis()
-            if ((force || now - lastUi >= 40) && uiBuf.isNotEmpty()) {
-                val batch = uiBuf.toString()
-                uiBuf.setLength(0)
-                withContext(Dispatchers.Main) { onDelta(batch) }
-                lastUi = now
+            if (!resp.isSuccessful) {
+                val err = try { resp.body?.string()?.take(300) ?: "" } catch (e: Exception) { "" }
+                resp.close()
+                DebugLog.log("stream-http", "${resp.code}: $err")
+                val prefix = if (resp.code == 429 || resp.code >= 500) "ERR_RETRY::" else "ERR::"
+                return@withCall prefix + "Ошибка API: HTTP ${resp.code}: $err"
             }
-        }
-        var ioError: java.io.IOException? = null
-        try {
-            withContext(Dispatchers.IO) {
-                resp.body?.source()?.use { src ->
-                    while (true) {
-                        val line = src.readUtf8Line() ?: break
-                        if (!line.startsWith("data:")) continue
-                        val payload = line.removePrefix("data:").trim()
-                        if (payload == "[DONE]") break
-                        try {
-                            val obj = JSONObject(payload)
-                            val delta = obj.optJSONArray("choices")?.optJSONObject(0)
-                                ?.optJSONObject("delta")?.optString("content") ?: ""
-                            if (delta.isNotEmpty()) {
-                                sb.append(delta)
-                                uiBuf.append(delta)
-                                flushUi()
+
+            val sb = StringBuilder()
+            val uiBuf = StringBuilder()
+            var lastUi = 0L
+            suspend fun flushUi(force: Boolean = false) {
+                val now = System.currentTimeMillis()
+                if ((force || now - lastUi >= 40) && uiBuf.isNotEmpty()) {
+                    val batch = uiBuf.toString()
+                    uiBuf.setLength(0)
+                    withContext(Dispatchers.Main) { onDelta(batch) }
+                    lastUi = now
+                }
+            }
+            var ioError: java.io.IOException? = null
+            try {
+                withContext(Dispatchers.IO) {
+                    resp.body?.source()?.use { src ->
+                        while (true) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            val line = src.readUtf8Line() ?: break
+                            if (!line.startsWith("data:")) continue
+                            val payload = line.removePrefix("data:").trim()
+                            if (payload == "[DONE]") break
+                            try {
+                                val obj = JSONObject(payload)
+                                val delta = obj.optJSONArray("choices")?.optJSONObject(0)
+                                    ?.optJSONObject("delta")?.optString("content") ?: ""
+                                if (delta.isNotEmpty()) {
+                                    sb.append(delta)
+                                    uiBuf.append(delta)
+                                    flushUi()
+                                }
+                            } catch (e: Exception) {
+                                // пропускаем битые чанки
                             }
-                        } catch (e: Exception) {
-                            // пропускаем битые чанки
                         }
                     }
                 }
+                flushUi(force = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                ioError = e
+            } finally {
+                resp.close()
             }
-            flushUi(force = true)
-        } catch (e: java.io.IOException) {
-            // обрыв потока: если часть ответа уже пришла — отдаём её как есть
-            ioError = e
-        } finally {
-            resp.close()
+            if (sb.isEmpty()) {
+                DebugLog.log(if (ioError != null) "stream-io" else "stream-empty", ioError?.message ?: "пустой поток")
+                return@withCall if (ioError != null) "ERR_RETRY::Поток оборвался: ${ioError.message}"
+                else "ERR_RETRY::Модель вернула пустой поток."
+            }
+            sb.toString()
         }
-        if (sb.isEmpty()) {
-            DebugLog.log(if (ioError != null) "stream-io" else "stream-empty", ioError?.message ?: "пустой поток")
-            return if (ioError != null) "ERR_RETRY::Поток оборвался: ${ioError.message}"
-            else "ERR_RETRY::Модель вернула пустой поток."
-        }
-        return sb.toString()
     }
 
     /**
@@ -2988,7 +3074,8 @@ $mem
         collectedEvents: MutableList<EventInfo>,
         onTool: (String) -> Unit = {}
     ): String {
-        repeat(12) {
+        repeat(MAX_MODEL_STEPS) {
+            currentCoroutineContext().ensureActive()
             val buf = StringBuilder()
             var inReply = false
             var dec = StreamDecoder()
@@ -2999,6 +3086,7 @@ $mem
             // повторяем только если на экран ещё ничего не выводилось
             while (attempt < 3) {
                 attempt++
+                currentCoroutineContext().ensureActive()
                 onStatus(if (attempt > 1) "Модель не ответила — повторяю (попытка $attempt)…" else initialStatus)
                 val c = callModelStream(msgs, key) { batch ->
                     buf.append(batch)
@@ -3039,6 +3127,7 @@ $mem
                 break
             }
             if (content.startsWith("ERR::") || content.startsWith("ERR_RETRY::")) {
+                currentCoroutineContext().ensureActive()
                 // стрим не удался — обычный вызов с парой повторов на временные ошибки
                 var fallback = callModelRaw(msgs, key)
                 var fa = 0
@@ -3098,11 +3187,14 @@ $mem
                 // тул исполняется в защищённом блоке: любая ошибка инструмента
                 // превращается в текст для модели, а не в падение приложения
                 val raw = try {
+                    currentCoroutineContext().ensureActive()
                     if (action.action == "open_app") {
                         execTerminal(action)
                     } else {
                         execData(action, { }, { refs -> collected += refs }, { evs -> collectedEvents += evs })
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (t: Throwable) {
                     // Throwable, а не Exception: OutOfMemoryError и другие ошибки уровня Error
                     // тоже превращаются в сообщение модели, а не в падение приложения
@@ -3110,7 +3202,8 @@ $mem
                     "Ошибка инструмента ${action.action}: ${t.message ?: t.javaClass.simpleName}"
                 }
                 val data = when {
-                    action.action in setOf("read_file", "disk_read", "read_system_prompt", "search_history") -> raw.take(24000)
+                    action.action in setOf("read_file", "ocr_image", "doc_sections", "doc_diff") -> raw.take(60000)
+                    action.action in setOf("disk_read", "read_system_prompt", "search_history") -> raw.take(24000)
                     action.action in setOf("disk_list", "disk_files") -> raw.take(12000)
                     action.action == "fetch_browser" -> raw.take(100000)
                     action.action == "capability_list" -> raw.take(60000)
@@ -3182,7 +3275,7 @@ $mem
                 }
             }
         }
-        return "Слишком много шагов — не удалось завершить. Переформулируй, пожалуйста."
+        return "Выполнено $MAX_MODEL_STEPS шагов, но задача ещё не завершена. Продолжи с того места, где остановились, или уточни следующий шаг."
     }
 
     private val LISTING_ACTIONS = setOf("read_files", "read_dirs", "read_dir", "find_files", "grep_files", "disk_list", "disk_files")
@@ -4150,9 +4243,87 @@ $mem
         if (!FileStore.hasAllFilesAccess()) return ALL_FILES_HINT
         val f = withContext(Dispatchers.IO) { FileStore.resolveFilePath(path) }
             ?: return "Файл «$path» не найден. Уточни путь через find_files (он отдаёт полные пути)."
-        val content = withContext(Dispatchers.IO) { FileStore.readText(f.absolutePath, 60_000) }
+        val content = withContext(Dispatchers.IO) {
+            DocumentReader.read(this@MainActivity, f.absolutePath, 60_000, ocrPages = "all")
+        }
         return if (content.isBlank()) "Файл пуст или не читается."
         else "СОДЕРЖИМОЕ ФАЙЛА ${f.absolutePath}:\n$content"
+    }
+
+    /** Явный OCR изображения или PDF: выбранные страницы, текст и уверенность распознавания. */
+    private suspend fun ocrImageData(path: String, pagesQuery: String): String {
+        if (path.isBlank()) return "Не указан путь к изображению или PDF (path)."
+        if (!FileStore.hasAllFilesAccess()) return ALL_FILES_HINT
+        val f = withContext(Dispatchers.IO) { FileStore.resolveFilePath(path) }
+            ?: return "Файл «$path» не найден. Уточни путь через find_files."
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val result = when (FileStore.kindOf(f.name)) {
+                    "image" -> OcrStore.recognizeImage(this@MainActivity, f.absolutePath)
+                    "pdf" -> OcrStore.recognizePdf(this@MainActivity, f.absolutePath, pagesQuery)
+                    else -> return@withContext "OCR поддерживает изображения и PDF; для остальных форматов используй read_file."
+                }
+                DocumentReader.formatOcr(result, 100_000)
+            }.getOrElse { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                "OCR не выполнен: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+    }
+
+    /** Индекс секций либо полный текст выбранной секции. */
+    private suspend fun docSectionsData(path: String, query: String): String {
+        if (path.isBlank()) return "Не указан путь к документу (path)."
+        if (!FileStore.hasAllFilesAccess()) return ALL_FILES_HINT
+        val f = withContext(Dispatchers.IO) { FileStore.resolveFilePath(path) }
+            ?: return "Файл «$path» не найден. Уточни путь через find_files."
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val text = DocumentReader.read(this@MainActivity, f.absolutePath, 2_000_000)
+                if (text.isBlank()) return@withContext "Документ пуст или текст не извлечён."
+                val sections = DocumentSections.split(text)
+                if (query.isBlank()) DocumentSections.indexText(f.absolutePath, sections, text.length)
+                else {
+                    val found = DocumentSections.locate(sections, query)
+                    if (found.isEmpty()) "Секция «$query» не найдена. Сначала получи индекс через doc_sections без query."
+                    else found.joinToString("\n\n") { s ->
+                        "${s.id} | ${s.title}" +
+                            (s.pageStart?.let { p -> " | стр. $p${s.pageEnd?.takeIf { it != p }?.let { "–$it" }.orEmpty()}" } ?: "") +
+                            "\n${s.text}"
+                    }
+                }
+            }.getOrElse { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                "Не удалось разобрать документ: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+    }
+
+    /** Структурное сравнение двух документов без смысловой оценки в коде. */
+    private suspend fun docDiffData(query: String): String {
+        if (!FileStore.hasAllFilesAccess()) return ALL_FILES_HINT
+        val o = runCatching { JSONObject(query) }.getOrNull()
+            ?: return "Для doc_diff нужен JSON в query: {\"oldPath\":\"старый файл\",\"newPath\":\"новый файл\"}."
+        val oldPath = o.optString("oldPath").trim()
+        val newPath = o.optString("newPath").trim()
+        if (oldPath.isBlank() || newPath.isBlank()) return "Укажи oldPath и newPath."
+        val oldFile = withContext(Dispatchers.IO) { FileStore.resolveFilePath(oldPath) }
+            ?: return "Старый файл не найден: $oldPath"
+        val newFile = withContext(Dispatchers.IO) { FileStore.resolveFilePath(newPath) }
+            ?: return "Новый файл не найден: $newPath"
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val oldText = DocumentReader.read(this@MainActivity, oldFile.absolutePath, 2_000_000)
+                val newText = DocumentReader.read(this@MainActivity, newFile.absolutePath, 2_000_000)
+                if (oldText.isBlank() || newText.isBlank()) return@withContext "Не удалось извлечь текст из одной из версий."
+                val result = DocumentDiff.compare(oldText, newText)
+                "СТАРАЯ ВЕРСИЯ: ${oldFile.absolutePath}\nНОВАЯ ВЕРСИЯ: ${newFile.absolutePath}\n\n" +
+                    DocumentDiff.format(result)
+            }.getOrElse { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                "Сравнение не выполнено: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
     }
 
     /** Полная перезапись файла: тул пишет ровно то, что подготовила модель. */
@@ -4690,6 +4861,9 @@ $mem
         "location_now" -> locationData()
         "grep_files" -> grepData(a.query ?: "", a.path, onFiles)
         "read_file"  -> readFileData(a.path ?: "")
+        "ocr_image" -> ocrImageData(a.path ?: "", a.query ?: "")
+        "doc_sections" -> docSectionsData(a.path ?: "", a.query ?: "")
+        "doc_diff" -> docDiffData(a.query ?: "")
         "write_file" -> writeFileData(a.path ?: "", a.new ?: "")
         "create_file" -> createFileData(a.path ?: "", a.new ?: "")
         "disk_list"   -> diskListData(a.query ?: "", onFiles)
@@ -5296,13 +5470,14 @@ private fun RoundIconButton(
     description: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    containerColor: Color = DsBlue,
     onClick: () -> Unit
 ) {
     Box(
         modifier
             .size(40.dp)
             .clip(CircleShape)
-            .background(if (enabled) DsBlue else DsSendDisabled)
+            .background(if (enabled) containerColor else DsSendDisabled)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -5582,6 +5757,8 @@ private fun InputBar(
     input: String,
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
+    running: Boolean,
+    onStop: () -> Unit,
     launcherMode: Boolean,
     menuOpen: Boolean,
     onToggleMenu: () -> Unit,
@@ -5662,7 +5839,11 @@ private fun InputBar(
                     }
                 )
                 Spacer(Modifier.width(6.dp))
-                RoundIconButton(R.drawable.ic_send, "Отправить", enabled = input.isNotBlank(), onClick = onSend)
+                if (running) {
+                    RoundIconButton(R.drawable.ic_stop, "Остановить", containerColor = DsText, onClick = onStop)
+                } else {
+                    RoundIconButton(R.drawable.ic_send, "Отправить", enabled = input.isNotBlank(), onClick = onSend)
+                }
                 Spacer(Modifier.width(6.dp))
                 if (launcherMode) {
                     RoundIconButton(

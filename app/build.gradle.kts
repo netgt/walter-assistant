@@ -37,8 +37,8 @@ android {
         applicationId = "com.example.dispatcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 286
-        versionName = "1.55.1"
+        versionCode = 287
+        versionName = "1.56.0"
         multiDexEnabled = true
         buildConfigField("int", "TG_API_ID", telegramProps.getProperty("apiId", "0"))
         buildConfigField("String", "TG_API_HASH", "\"" + telegramProps.getProperty("apiHash", "").replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
@@ -105,6 +105,8 @@ dependencies {
     implementation("org.apache.poi:poi-ooxml:5.2.5")
     // PDFBox-порт для Android: обычный PDFBox 3.x тянет java.awt (нет на Android) и падает
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    // OCR на устройстве: Tesseract + русская traineddata в assets
+    implementation("com.rmtheis:tess-two:9.1.0")
     // TDLib: только вход по телефону; prebuilt native AAR, без локальной сборки NDK
     implementation("io.github.tdlib-android:core:0.1.3")
     implementation("io.github.tdlib-android:ktx:0.1.3")

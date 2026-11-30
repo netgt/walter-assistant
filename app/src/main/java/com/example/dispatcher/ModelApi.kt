@@ -31,17 +31,18 @@ object ModelApi {
             .put("messages", msgs)
             .put("stream", false)
             .toString()
-        return withContext(Dispatchers.IO) {
-            val req = Request.Builder()
-                .url(baseUrl)
-                .header("Authorization", "Bearer $key")
-                .post(body.toRequestBody("application/json".toMediaType()))
-                .build()
-            val resp = client.newCall(req).execute()
-            resp.use { r ->
-                if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}")
-                val o = JSONObject(r.body?.string() ?: "{}")
-                o.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+        val req = Request.Builder()
+            .url(baseUrl)
+            .header("Authorization", "Bearer $key")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        return CancellableHttp.withCall(client, req) { call ->
+            withContext(Dispatchers.IO) {
+                call.execute().use { r ->
+                    if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}")
+                    val o = JSONObject(r.body?.string() ?: "{}")
+                    o.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+                }
             }
         }
     }

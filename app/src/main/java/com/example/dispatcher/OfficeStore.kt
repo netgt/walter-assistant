@@ -208,4 +208,16 @@ object OfficeStore {
 
     private fun pdfText(path: String): String =
         PDDocument.load(File(path)).use { doc -> PDFTextStripper().getText(doc) }
+
+    /** Текст каждой страницы отдельно — для секций, ссылок на страницы и детекции сканов. */
+    fun pdfTextPages(path: String): List<String> =
+        PDDocument.load(File(path)).use { doc ->
+            (1..doc.numberOfPages).map { page ->
+                val stripper = PDFTextStripper().apply {
+                    startPage = page
+                    endPage = page
+                }
+                stripper.getText(doc).trim()
+            }
+        }
 }
