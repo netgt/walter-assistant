@@ -134,7 +134,10 @@ object AlertStore {
         watchParam: String = ""
     ): AlertDef {
         val list = load(prefs).toMutableList()
-        val id = (list.maxOfOrNull { it.id } ?: 0L) + 1
+        // Монотонный id не переиспользуется после удаления: у алерта остаются свои cursor/работа/разрешения.
+        val storedNext = prefs.getLong("alert_next_id", 1L)
+        val id = maxOf(storedNext, (list.maxOfOrNull { it.id } ?: 0L) + 1)
+        prefs.edit().putLong("alert_next_id", id + 1).apply()
         val alert = AlertDef(
             id = id,
             name = name.trim(),
@@ -199,9 +202,18 @@ object AlertStore {
     }
 
     fun channelLabel(alert: AlertDef): String = when {
-        alert.watchChannel == "tool" -> "ФОН" +
-            (if (alert.watchTool.isNotBlank()) " (${alert.watchTool}" +
-                (if (alert.watchEvery > 0) ", каждые ${alert.watchEvery} мин)" else ")") else "")
+        alert.watchChannel == "tool" -> {
+            val schedule = when (AlertSchedule.kind(alert)) {
+                "interval" -> ", каждые ${alert.watchEvery} мин"
+                "time" -> {
+                    val p = AlertSchedule.params(alert)
+                    ", ${p.optString("at")}" + if (p.optString("repeat") == "monthly") ", ежемесячно" else ", ежедневно"
+                }
+                "deadline" -> ", одноразово"
+                else -> ""
+            }
+            "ФОН" + (if (alert.watchTool.isNotBlank()) " (${alert.watchTool}$schedule)" else "")
+        }
         alert.watchChannel == "push" -> "ПУШ"
         alert.watchChannel == "sms" -> "СМС"
         alert.watchChannel.isBlank() || alert.watchChannel == "any" -> "любой"
