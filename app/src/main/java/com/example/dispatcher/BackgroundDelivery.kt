@@ -34,7 +34,7 @@ object BackgroundDelivery {
                                 ?: error("Почта не настроена")
                             val host = acc.smtpHost.ifBlank { acc.host.replace("imap.", "smtp.") }
                             val files = artifacts.map { artifactFile(it) }.filter { it.isFile }.map { it.absolutePath }
-                            MailStore.send(host, acc.smtpPort, acc.user, acc.pass, true,
+                            MailStore.sendResilient(host, acc.smtpPort, acc.user, acc.pass,
                                 target, alert.name, text, files)
                             "Почта: $target"
                         }

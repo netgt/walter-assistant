@@ -3632,8 +3632,8 @@ $mem
         val smtpPort = o.optInt("smtpPort", 0).takeIf { it > 0 } ?: acc.smtpPort
         return withContext(Dispatchers.IO) {
             runCatching {
-                MailStore.send(
-                    smtpHost, smtpPort, acc.user, acc.pass, true,
+                MailStore.sendResilient(
+                    smtpHost, smtpPort, acc.user, acc.pass,
                     to, o.optString("subject"), o.optString("body"), attachments
                 )
             }.fold(

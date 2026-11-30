@@ -254,6 +254,8 @@ object MailStore {
         host: String, port: Int, user: String, pass: String, ssl: Boolean,
         to: String, subject: String, body: String, attachments: List<String>
     ) {
+        // На сетях с DNS64/NAT64 JavaMail уходит в синтетический IPv6 и виснет — принудительный IPv4.
+        runCatching { System.setProperty("java.net.preferIPv4Stack", "true") }
         val props = Properties().apply {
             put("mail.smtp.host", host)
             put("mail.smtp.port", port.toString())
@@ -282,6 +284,28 @@ object MailStore {
         }
         message.setContent(multipart)
         Transport.send(message)
+    }
+
+    /** Отправка с фолбэком: если 465 (неявный SSL) недоступен, пробуем 587 (STARTTLS). */
+    fun sendResilient(
+        host: String, port: Int, user: String, pass: String,
+        to: String, subject: String, body: String, attachments: List<String>
+    ) {
+        try {
+            send(host, port, user, pass, true, to, subject, body, attachments)
+            DebugLog.log("smtp", "ok host=$host port=$port ssl=true")
+        } catch (e: Exception) {
+            DebugLog.log("smtp", "fail host=$host port=$port ssl=true err=${e.message} cause=${e.cause?.message}")
+            if (port == 465) {
+                try {
+                    send(host, 587, user, pass, false, to, subject, body, attachments)
+                    DebugLog.log("smtp", "ok host=$host port=587 starttls")
+                } catch (e2: Exception) {
+                    DebugLog.log("smtp", "fail host=$host port=587 starttls err=${e2.message} cause=${e2.cause?.message}")
+                    throw e2
+                }
+            } else throw e
+        }
     }
 
     private fun formatDate(d: Date?): String = d?.let {
