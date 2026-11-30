@@ -294,11 +294,17 @@ object CapabilityStore {
         return out.values.toList()
     }
 
-    fun loadCatalog(ctx: Context): List<CapabilityDef> = merge(
-        asset(ctx, "capabilities.json"),
-        asset(ctx, "deep-actions.json"),
-        loadDiscovered(ctx)
-    )
+    fun loadCatalog(ctx: Context): List<CapabilityDef> {
+        val prefs = ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+        return CapabilityEditor.applyManual(
+            merge(
+                asset(ctx, "capabilities.json"),
+                asset(ctx, "deep-actions.json"),
+                loadDiscovered(ctx)
+            ),
+            CapabilityEditor.loadManual(prefs)
+        )
+    }
 
     fun loadDeepTemplates(ctx: Context): List<CapabilityDef> = asset(ctx, "deep-actions.json")
 
