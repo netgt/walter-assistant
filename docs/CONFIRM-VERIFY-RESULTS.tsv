@@ -1,0 +1,12 @@
+case	status	focus	ui_hits	screenshot	verdict_note
+telegram.draft@org.telegram.messenger	OK	org.telegram.messenger	чат @telegram (Telegram News)	telegram_draft_org_telegram_messenger.png	экран чата верный; текст префилла не виден в UI-дереве Telegram; отправки нет
+mail.compose@com.google.android.gm	OK	com.google.android.gm ComposeActivityGmailExternal	Кому=test@example.com, тема Walter test	mail_compose_com_google_android_gm.png	черновик не отправлен
+mail.compose@ru.yandex.mail	OK	ru.yandex.mail ComposeActivity	compose открыт; сначала выбор аккаунта (аккаунтов два)	mail_compose_ru_yandex_mail.png	черновик не отправлен
+sms.compose@com.android.mms	OK	com.android.mms ComposeMessageActivity	+79001234567, текст Walter test	sms_compose_com_android_mms.png	черновик не отправлен
+phone.dial@com.android.contacts	OK	com.android.contacts TwelveKeyDialer	+7 9 0 0 1 2 3 4 5 6 7	phone_dial_com_android_contacts.png	номер подставлен, звонок не совершён
+taxi.order@ru.yandex.taxi	OK	ru.yandex.taxi MainActivity	маршрут применён (обе точки)	taxi_order_ru_yandex_taxi.png	шаблон заменён на yandextaxi://route?start={from}&end={to}; старый https://taxi.yandex.ru не резолвился в приложение
+network.openvpn_import@net.openvpn.openvpn	OK	net.openvpn.openvpn MainActivity	диалог Please confirm importing profile (CONFIRM/CANCEL)	network_openvpn_import_net_openvpn_openvpn.png	импорт НЕ подтверждён
+network.adguard_dns@com.adguard.android.contentblocker	OK	com.adguard.android.contentblocker MainActivity	экран Добавить свой DNS-сервер, штамп подставлен	network_adguard_dns_com_adguard_android_contentblocker.png	Сохранение НЕ нажато
+security.otp_import@com.google.android.apps.authenticator2	OK	com.google.android.apps.authenticator2 MainActivity	Добавить токен WalterTest: test@example.com? Да/Нет	security_otp_import_com_google_android_apps_authenticator2.png	Да НЕ нажато; секрет фейковый JBSWY3DPEHPK3PXP
+security.otp_import@ru.yandex.key	OK*	ru.yandex.key -> системный BiometricPrompt	Вход в Яндекс ID / Защита ваших данных	security_otp_import_ru_yandex_key.png	URI резолвится в приложение; экран добавления токена за штатным гейтом хранилища (биометрия/пароль)
+mesh.channel_import@com.geeksville.mesh	OK	com.geeksville.mesh MainActivity	приложение открыто, радио-ноды видны	mesh_channel_import_com_geeksville_mesh.png	дефолтный LongFast-сет применён без диалога; диалог импорта — для нестандартных сетов

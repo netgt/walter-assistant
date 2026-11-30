@@ -321,7 +321,7 @@
           }
         ],
         "risk": "CONFIRM",
-        "verified": false
+        "verified": true
       }
     ]
   },
@@ -479,7 +479,7 @@
           }
         ],
         "risk": "CONFIRM",
-        "verified": false
+        "verified": true
       },
       {
         "package": "ru.yandex.mail",
@@ -501,7 +501,7 @@
           }
         ],
         "risk": "CONFIRM",
-        "verified": false
+        "verified": true
       }
     ]
   },
@@ -527,7 +527,7 @@
           }
         ],
         "risk": "CONFIRM",
-        "verified": false
+        "verified": true
       }
     ]
   },
@@ -548,7 +548,7 @@
           }
         ],
         "risk": "CONFIRM",
-        "verified": false
+        "verified": true
       }
     ]
   },
@@ -561,7 +561,7 @@
     "targets": [
       {
         "package": "ru.yandex.taxi",
-        "uriTemplate": "https://taxi.yandex.ru/?gfrom={from}&gto={to}",
+        "uriTemplate": "yandextaxi://route?start={from}&end={to}",
         "params": [
           {
             "name": "from",
@@ -573,7 +573,7 @@
           }
         ],
         "risk": "CONFIRM",
-        "verified": false
+        "verified": true
       }
     ]
   },
@@ -594,7 +594,7 @@
           }
         ],
         "risk": "CONFIRM",
-        "verified": false
+        "verified": true
       }
     ]
   },
@@ -615,7 +615,7 @@
           }
         ],
         "risk": "CONFIRM",
-        "verified": false
+        "verified": true
       }
     ]
   },
@@ -642,7 +642,7 @@
           }
         ],
         "risk": "CONFIRM",
-        "verified": false
+        "verified": true
       },
       {
         "package": "ru.yandex.key",
@@ -660,7 +660,7 @@
           }
         ],
         "risk": "CONFIRM",
-        "verified": false
+        "verified": true
       }
     ]
   },
@@ -681,7 +681,7 @@
           }
         ],
         "risk": "CONFIRM",
-        "verified": false
+        "verified": true
       }
     ]
   }
