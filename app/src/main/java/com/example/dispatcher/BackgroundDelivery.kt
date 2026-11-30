@@ -30,7 +30,7 @@ object BackgroundDelivery {
                             "Telegram: $target"
                         }
                         "mail" -> {
-                            val acc = MailAccounts.fromJson(prefs.getString(Prefs.KEY_MAIL_ACCOUNTS, null)).firstOrNull()
+                            val acc = MailAccounts.fromJson(SecurePrefs.read(ctx.applicationContext, prefs, Prefs.KEY_MAIL_ACCOUNTS, "")).firstOrNull()
                                 ?: error("Почта не настроена")
                             val host = acc.smtpHost.ifBlank { acc.host.replace("imap.", "smtp.") }
                             val files = artifacts.map { artifactFile(it) }.filter { it.isFile }.map { it.absolutePath }

@@ -25,7 +25,11 @@ object HistorySearch {
             .map { it.trim() }
             .filter { it.length >= 3 && it !in STOP_WORDS }
             .distinct()
-        return words.ifEmpty { listOf(query.trim().lowercase()) }.filter { it.isNotBlank() }
+        if (words.isNotEmpty()) return words
+        val hasMeaningful = query.lowercase()
+            .split(Regex("[^\\p{L}\\p{N}_@./:-]+"))
+            .any { it.trim().length >= 3 && it.trim() !in STOP_WORDS }
+        return if (hasMeaningful) listOf(query.trim().lowercase()) else emptyList()
     }
 
     private fun messageText(m: Msg): String {
@@ -35,6 +39,16 @@ object HistorySearch {
         val tools = m.toolsChain.joinToString(" ")
         return listOf(m.text, m.askConfirm.orEmpty(), event, nested, files, tools, m.planInputText)
             .filter { it.isNotBlank() }.joinToString("\n")
+    }
+
+    /** Текст сообщения для индексации FTS5. */
+    fun textOf(m: Msg): String = messageText(m)
+
+    /** FTS-запрос из слов пользователя: префиксное совпадение каждого термина. */
+    fun ftsQuery(query: String): String {
+        val tokens = terms(query).map { it.replace("\"", "") }
+        if (tokens.isEmpty()) return "\"\""
+        return tokens.joinToString(" OR ") { "\"$it\"*" }
     }
 
     fun search(
@@ -64,20 +78,25 @@ object HistorySearch {
     fun format(main: List<Msg>, threads: Map<String, List<Msg>>, query: String): String {
         val total = main.size + threads.values.sumOf { it.size }
         val allHits = search(main, threads, query, Int.MAX_VALUE)
-        if (allHits.isEmpty()) {
+        return formatHits(query, allHits, total)
+    }
+
+    /** Общий формат для FTS-результатов: поиск выполнил Room, формат — детерминированный. */
+    fun formatHits(query: String, hits: List<HistoryHit>, total: Int): String {
+        if (hits.isEmpty()) {
             return "Лексических совпадений по запросу «$query» нет. Проверено сообщений: $total (основной чат и все ветки). " +
                 "Это не доказывает отсутствие темы: попробуй другие редкие слова или имя файла."
         }
         val shown = mutableListOf<HistoryHit>()
         var budget = 22_000
-        for (hit in allHits) {
+        for (hit in hits) {
             if (shown.size >= 40) break
             val cost = hit.text.take(700).length + hit.source.length + 80
             if (budget - cost < 0) break
             shown += hit
             budget -= cost
         }
-        return "Лексический поиск по всей истории «$query»: найдено ${allHits.size}, показано ${shown.size}, проверено сообщений: $total.\n\n" +
+        return "Лексический поиск по всей истории «$query»: найдено ${hits.size}, показано ${shown.size}, проверено сообщений: $total.\n\n" +
             shown.joinToString("\n\n") { hit ->
                 val role = if (hit.fromUser) "пользователь" else "Walter"
                 "[${hit.source}, сообщение ${hit.index}, совпадений ${hit.score}] $role:\n${hit.text.take(700)}"

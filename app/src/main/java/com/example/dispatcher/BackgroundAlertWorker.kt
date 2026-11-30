@@ -26,7 +26,7 @@ class BackgroundAlertWorker(
         }
         val deadline = AlertSchedule.deadlineMillis(AlertSchedule.params(alert))
         if (deadline != null && BackgroundAlertState.isCompleted(prefs, id, deadline)) return Result.success()
-        val key = prefs.getString(Prefs.KEY_API, "").orEmpty()
+        val key = SecurePrefs.read(applicationContext, prefs, Prefs.KEY_API, "")
         if (key.isBlank()) return Result.failure()
         val baseUrl = prefs.getString(Prefs.KEY_BASE_URL, "https://api.deepseek.com/chat/completions")
             ?: "https://api.deepseek.com/chat/completions"

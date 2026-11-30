@@ -47,7 +47,7 @@ class SmsReceiver : BroadcastReceiver() {
             try {
                 runCatching {
                     DebugLog.log("watch-eval", "SMS от «$sender»: ${body.take(60)}")
-                    val fired = WatchEngine.evaluateForEvent(prefs, client, alerts, WatchEvent("sms", sender, body, now))
+                    val fired = WatchEngine.evaluateForEvent(context, prefs, client, alerts, WatchEvent("sms", sender, body, now))
                     DebugLog.log("watch-eval", "сработало оповещений: ${fired.size}")
                     fired.forEach { (alert, text, prompt) -> WatchEngine.deliver(context, alert, text, prompt) }
                 }
