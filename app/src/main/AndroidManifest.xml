@@ -51,6 +51,7 @@
             android:name=".MainActivity"
             android:launchMode="singleTask"
             android:clearTaskOnLaunch="true"
+            android:resizeableActivity="true"
             android:exported="true"
             android:windowSoftInputMode="adjustNothing">
 
