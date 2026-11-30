@@ -606,6 +606,8 @@ class MainActivity : ComponentActivity() {
                 var input by remember { mutableStateOf("") }
                 var voiceStage by remember { mutableStateOf(VoiceInputController.State.IDLE) }
                 var voiceBaseInput by remember { mutableStateOf("") }
+                var voiceLevel by remember { mutableStateOf(0f) }
+                var voiceSendAction by remember { mutableStateOf<(String) -> Unit>({}) }
                 lateinit var voiceController: VoiceInputController
                 val voicePermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission()
@@ -625,10 +627,16 @@ class MainActivity : ComponentActivity() {
                             voiceStage = state
                         }
                         override fun onPartial(text: String) {
-                            input = VoiceText.merge(voiceBaseInput, text)
+                            // Промежуточный ввод не показываем: поле занимает эквалайзер.
+                        }
+                        override fun onLevel(rms: Float) {
+                            voiceLevel = VoiceText.level(rms)
                         }
                         override fun onResult(text: String) {
-                            input = VoiceText.merge(voiceBaseInput, text)
+                            val outgoing = VoiceText.merge(voiceBaseInput, text)
+                            input = ""
+                            voiceBaseInput = ""
+                            voiceSendAction(outgoing)
                         }
                         override fun onError(message: String) {
                             input = voiceBaseInput
@@ -641,6 +649,7 @@ class MainActivity : ComponentActivity() {
                 }
                 fun startVoiceInput() {
                     voiceBaseInput = input
+                    voiceLevel = 0f
                     voiceController.start()
                 }
                 fun finishVoiceInput() {
@@ -1823,6 +1832,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val send: (String) -> Unit = { dispatchMessage(it) }
+                voiceSendAction = { text -> send(text) }
 
                 // e2e (DEBUG): текст из intent — отправляем как сообщение пользователя
                 var e2eText by pendingE2e
@@ -2423,6 +2433,7 @@ class MainActivity : ComponentActivity() {
                         running = runningJobs.isNotEmpty(),
                         onStop = { stopRunningTasks() },
                         voiceActive = voiceStage != VoiceInputController.State.IDLE,
+                        voiceLevel = voiceLevel,
                         voiceHint = when (voiceStage) {
                             VoiceInputController.State.LISTENING -> "Слушаю…"
                             VoiceInputController.State.PROCESSING -> "Распознаю…"
@@ -5837,6 +5848,7 @@ private fun InputBar(
     running: Boolean,
     onStop: () -> Unit,
     voiceActive: Boolean,
+    voiceLevel: Float,
     voiceHint: String?,
     onVoiceStart: () -> Unit,
     onVoiceFinish: () -> Unit,
@@ -5892,7 +5904,13 @@ private fun InputBar(
                     .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BasicTextField(
+                if (voiceActive) {
+                    VoiceEqualizer(
+                        level = voiceLevel,
+                        hint = voiceHint,
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    )
+                } else BasicTextField(
                     value = input,
                     onValueChange = onInputChange,
                     modifier = Modifier
@@ -5926,12 +5944,13 @@ private fun InputBar(
                     RoundIconButton(R.drawable.ic_stop, "Завершить запись", containerColor = DsText, onClick = onVoiceFinish)
                 } else {
                     RoundIconButton(
-                        R.drawable.ic_send,
+                        R.drawable.ic_input_voice,
                         "Отправить; удерживать для голосового ввода",
-                        enabled = input.isNotBlank(),
+                        enabled = true,
+                        containerColor = DsText,
                         onLongPressStart = onVoiceStart,
                         onLongPressFinish = onVoiceFinish,
-                        onClick = onSend
+                        onClick = { if (input.isNotBlank()) onSend() }
                     )
                 }
                 Spacer(Modifier.width(6.dp))
@@ -5946,6 +5965,42 @@ private fun InputBar(
                     RoundIconButton(R.drawable.ic_settings, "Настройки", onClick = onOpenSettings)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VoiceEqualizer(level: Float, hint: String?, modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "voice-equalizer")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 650),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "phase"
+    )
+    Row(
+        modifier = modifier.clip(RoundedCornerShape(22.dp)).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        repeat(7) { index ->
+            val wave = (kotlin.math.sin(phase * 2f * Math.PI.toFloat() + index * 0.8f) + 1f) / 2f
+            val height = 8f + wave * (10f + level.coerceIn(0f, 1f) * 28f)
+            Box(
+                Modifier
+                    .padding(horizontal = 3.dp)
+                    .width(4.dp)
+                    .height(height.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(DsHint)
+            )
+        }
+        if (hint != null) {
+            Spacer(Modifier.width(10.dp))
+            Text(hint, color = DsHint, fontSize = 12.sp, fontFamily = Mono)
         }
     }
 }
