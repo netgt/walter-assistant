@@ -6191,7 +6191,14 @@ private fun SectionHeader(title: String) {
 }
 
 @Composable
-private fun PermissionRow(label: String, granted: Boolean, action: () -> Unit, buttonText: String) {
+private fun PermissionRow(
+    label: String,
+    granted: Boolean,
+    action: () -> Unit,
+    buttonText: String,
+    explanation: String? = null
+) {
+    var showInfo by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -6210,8 +6217,26 @@ private fun PermissionRow(label: String, granted: Boolean, action: () -> Unit, b
             )
         }
         if (!granted) {
-            TextButton(onClick = action) { Text(buttonText, fontSize = 13.sp) }
+            TextButton(onClick = {
+                if (explanation != null) showInfo = true else action()
+            }) { Text(buttonText, fontSize = 13.sp) }
         }
+    }
+    if (showInfo && explanation != null) {
+        AlertDialog(
+            onDismissRequest = { showInfo = false },
+            title = { Text("Зачем это нужно") },
+            text = { Text(explanation, fontSize = 13.sp, lineHeight = 18.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showInfo = false
+                    action()
+                }) { Text("Продолжить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showInfo = false }) { Text("Отмена") }
+            }
+        )
     }
     Spacer(Modifier.height(6.dp))
 }
@@ -6597,19 +6622,22 @@ private fun SettingsScreen(
                 "SMS в чат",
                 smsGranted,
                 onRequestSms,
-                "Разрешить SMS"
+                "Разрешить SMS",
+                explanation = "Walter использует приём SMS как основную функцию чата: входящие сообщения появляются в ленте Walter, чтобы ты мог их видеть и обрабатывать. SMS хранятся только на устройстве; содержимое может передаваться модели ИИ (DeepSeek API) только при обработке твоих запросов."
             )
             PermissionRow(
                 "Чтение SMS-истории (финансы)",
                 readSmsGranted,
                 onRequestReadSms,
-                "Разрешить чтение SMS"
+                "Разрешить чтение SMS",
+                explanation = "Чтение SMS-истории используется для финансовых сводок по твоему запросу. История читается только с устройства; при обработке запросов содержимое может передаваться модели ИИ (DeepSeek API)."
             )
             PermissionRow(
                 "Доступ к уведомлениям (пуши)",
                 pushAccess,
                 onOpenPushSettings,
-                "Открыть системные настройки"
+                "Открыть системные настройки",
+                explanation = "Доступ к уведомлениям — основная функция Walter: пуши приложений переносятся в чат, где их можно обрабатывать. Walter читает текст и заголовки уведомлений; они хранятся на устройстве и могут передаваться модели ИИ (DeepSeek API) только при обработке твоих запросов. Включить доступ можно на системном экране «Доступ к уведомлениям»."
             )
             PermissionRow(
                 "Системный календарь (Google и др.)",
