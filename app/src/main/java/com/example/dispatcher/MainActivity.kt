@@ -71,6 +71,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Switch
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -378,7 +379,7 @@ private data class CardActions(
     val watchDisabled: () -> Set<Long>
 )
 
-class MainActivity : ComponentActivity() {
+class MainActivity : androidx.fragment.app.FragmentActivity() {
     /** Наш экран на переднем плане? (для фолбэка «contentIntent не открыл экран») */
     @Volatile var walterForeground = true
         private set
@@ -546,6 +547,7 @@ class MainActivity : ComponentActivity() {
                 var apiKey by remember { mutableStateOf(storedKey) }
                 var apiUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_BASE_URL, BASE_URL) ?: BASE_URL) }
                 var showSettings by remember { mutableStateOf(storedKey.isBlank()) }
+                var biometricGateOn by remember { mutableStateOf(BiometricGate.isEnabled(prefs)) }
                 var smsGranted by remember { mutableStateOf(false) }
                 var readSmsGranted by remember { mutableStateOf(false) }
                 var pushAccess by remember { mutableStateOf(false) }
@@ -1715,15 +1717,32 @@ class MainActivity : ComponentActivity() {
                     val confirmMsg = messages.lastOrNull { (it.askConfirm != null || it.planInput) && it.resumeMsgs != null }
                     DebugLog.log("plan-capture", "q=$q confirm=${confirmMsg != null} lastAsk=${messages.lastOrNull()?.askConfirm != null}")
                     if (confirmMsg != null) {
-                        input = ""
-                        lastUser = q
-                        if (PlanFlow.isConfirmation(q)) {
-                            lastUserConfirmAt = System.currentTimeMillis()
-                            ActionConfirmation.confirmPending(confirmMsg.askConfirm ?: "")
-                        } else {
-                            ActionConfirmation.reset()
+                        fun proceed() {
+                            input = ""
+                            lastUser = q
+                            if (PlanFlow.isConfirmation(q)) {
+                                lastUserConfirmAt = System.currentTimeMillis()
+                                ActionConfirmation.confirmPending(confirmMsg.askConfirm ?: "")
+                            } else {
+                                ActionConfirmation.reset()
+                            }
+                            resumeConfirm(confirmMsg, q)
                         }
-                        resumeConfirm(confirmMsg, q)
+                        // Биометрический чекпоинт: «подтверди» сначала проходит через сканер.
+                        DebugLog.log("bio-gate", "confirm: on=$biometricGateOn isConfirm=${PlanFlow.isConfirmation(q)} canUse=${BiometricGate.canUse(ctx)}")
+                        if (biometricGateOn && PlanFlow.isConfirmation(q) && BiometricGate.canUse(ctx)) {
+                            BiometricGate.prompt(
+                                this@MainActivity,
+                                "Walter",
+                                "Биометрическое подтверждение действия",
+                                onSuccess = { proceed() },
+                                onFail = { message -> Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show() }
+                            )
+                        } else if (biometricGateOn && PlanFlow.isConfirmation(q)) {
+                            Toast.makeText(ctx, "Биометрия недоступна — отключи опцию в настройках", Toast.LENGTH_SHORT).show()
+                        } else {
+                            proceed()
+                        }
                         return
                     }
 
@@ -2231,6 +2250,28 @@ class MainActivity : ComponentActivity() {
                         usageGranted = CapabilityUsage.hasSystemAccess(this),
                         onRequestUsageStats = {
                             startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        },
+                        biometricGate = biometricGateOn,
+                        onBiometricToggle = { enable ->
+                            if (enable) {
+                                if (!BiometricGate.canUse(ctx)) {
+                                    Toast.makeText(ctx, "Биометрия не настроена на устройстве", Toast.LENGTH_SHORT).show()
+                                    return@SettingsScreen
+                                }
+                                BiometricGate.prompt(
+                                    this@MainActivity,
+                                    "Walter",
+                                    "Включение биометрического подтверждения",
+                                    onSuccess = {
+                                        BiometricGate.setEnabled(prefs, true)
+                                        biometricGateOn = true
+                                    },
+                                    onFail = { message -> Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show() }
+                                )
+                            } else {
+                                BiometricGate.setEnabled(prefs, false)
+                                biometricGateOn = false
+                            }
                         },
                         onClose = { showSettings = false }
                     )
@@ -6463,6 +6504,8 @@ private fun SettingsScreen(
     onRequestAllFiles: () -> Unit,
     usageGranted: Boolean,
     onRequestUsageStats: () -> Unit,
+    biometricGate: Boolean,
+    onBiometricToggle: (Boolean) -> Unit,
     onClose: () -> Unit
 ) {
     var urlInput by remember { mutableStateOf(apiUrl) }
@@ -6522,6 +6565,23 @@ private fun SettingsScreen(
             )
             Spacer(Modifier.height(10.dp))
             RoundIconButton(R.drawable.ic_check, "Сохранить") { onModelSave(urlInput.trim(), keyInput.trim()) }
+
+            SectionHeader("Безопасность")
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Биометрическое подтверждение действий", fontSize = 14.sp, color = DsText)
+                    Text(
+                        "Перед выполнением подтверждаемых действий (отправки, CONFIRM, планы) запрашивается отпечаток/лицо или PIN устройства. Отключено по умолчанию.",
+                        fontSize = 11.sp, color = DsHint
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(checked = biometricGate, onCheckedChange = onBiometricToggle)
+            }
+            Spacer(Modifier.height(8.dp))
 
             // Оповещения настраиваются только в чате через alert_*; отдельной секции в настройках нет.
             SectionHeader("Настройки инструментов")
