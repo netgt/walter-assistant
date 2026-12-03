@@ -14,4 +14,17 @@ class BiometricGateTest {
         assertEquals("Ошибка биометрии (999)", BiometricGate.describeError(999, ""))
         assertEquals("кастомная", BiometricGate.describeError(42, "кастомная"))
     }
+
+    @Test
+    fun repeatedTextConfirmationIsDetectedButSuccessIsNot() {
+        assertTrue(BiometricGate.isRepeatedTextRequest("Пожалуйста, подтвердите отправку"))
+        assertTrue(BiometricGate.isRepeatedTextRequest("Требуется текстовое подтверждение"))
+        assertFalseForSuccess()
+    }
+
+    private fun assertFalseForSuccess() {
+        org.junit.Assert.assertFalse(BiometricGate.isRepeatedTextRequest("Сообщение отправлено после биометрического подтверждения"))
+        org.junit.Assert.assertFalse(BiometricGate.isRepeatedTextRequest("Подтверждение получено, действие выполнено"))
+        org.junit.Assert.assertFalse(BiometricGate.isRepeatedTextRequest("Я подтвердил выполнение"))
+    }
 }

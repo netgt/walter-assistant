@@ -1,17 +1,22 @@
 package com.example.dispatcher
 
-/** Одноразовое подтверждение внешнего действия, привязанное к action и содержимому. */
+/** Одноразовые подтверждения действий, привязанные к action и содержимому. */
 object ActionConfirmation {
-    private data class Pending(val action: String, val payload: String, val expiresAt: Long)
+    private data class Key(val action: String, val payload: String)
+    private data class Pending(val key: Key, val expiresAt: Long)
 
-    private var pending: Pending? = null
-    private var granted: Pending? = null
+    // Разные действия не затирают друг друга; подтверждается последняя показанная карточка.
+    private val pending = linkedMapOf<Key, Pending>()
+    private val granted = mutableMapOf<Key, Pending>()
+    private var lastPending: Key? = null
     private var prompt: String = ""
 
     @Synchronized
     fun prepare(action: String, payload: String, now: Long = System.currentTimeMillis()) {
-        pending = Pending(action, payload, now + 300_000)
-        granted = null
+        val key = Key(action, payload)
+        pending[key] = Pending(key, now + 300_000)
+        granted.remove(key)
+        lastPending = key
         prompt = ""
         DebugLog.log("confirm", "prepare $action")
     }
@@ -23,35 +28,39 @@ object ActionConfirmation {
 
     @Synchronized
     fun confirmPending(promptText: String, now: Long = System.currentTimeMillis()) {
-        val p = pending ?: return
+        val key = lastPending ?: pending.keys.lastOrNull() ?: return
+        val p = pending[key] ?: return
         if (p.expiresAt < now) {
-            DebugLog.log("confirm", "rejected prompt/expiry for ${p.action}")
-            pending = null
+            DebugLog.log("confirm", "rejected prompt/expiry for ${p.key.action}")
+            pending.remove(key)
+            lastPending = pending.keys.lastOrNull()
             return
         }
-        granted = p.copy(expiresAt = now + 120_000)
-        pending = null
+        granted[key] = p.copy(expiresAt = now + 120_000)
+        pending.remove(key)
+        lastPending = pending.keys.lastOrNull()
         prompt = ""
-        DebugLog.log("confirm", "granted ${p.action}")
+        DebugLog.log("confirm", "granted ${p.key.action}")
     }
 
     @Synchronized
     fun consume(action: String, payload: String, now: Long = System.currentTimeMillis()): Boolean {
-        val p = granted
+        val key = Key(action, payload)
+        val p = granted.remove(key)
         if (p == null) {
             DebugLog.log("confirm", "consume $action: no grant")
             return false
         }
-        granted = null // любой повтор/другой payload требует нового подтверждения
-        val ok = p.action == action && p.payload == payload && p.expiresAt >= now
-        DebugLog.log("confirm", "consume $action: ok=$ok sameAction=${p.action == action} samePayload=${p.payload == payload}")
+        val ok = p.expiresAt >= now
+        DebugLog.log("confirm", "consume $action: ok=$ok sameAction=true samePayload=true")
         return ok
     }
 
     @Synchronized
     fun reset() {
-        pending = null
-        granted = null
+        pending.clear()
+        granted.clear()
+        lastPending = null
         prompt = ""
     }
 }
