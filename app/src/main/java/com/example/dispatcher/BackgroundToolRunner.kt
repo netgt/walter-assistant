@@ -40,6 +40,7 @@ object BackgroundToolRunner {
         baseUrl: String,
         http: OkHttpClient
     ): RunResult {
+        val model = ModelSettings.selected(ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE))
         val artifacts = mutableListOf<String>()
         val primaryData = primaryAction(alert)?.let { execute(ctx, it, http) }
         if (primaryData != null && isToolFailure(primaryData)) {
@@ -53,7 +54,7 @@ object BackgroundToolRunner {
                     "PARAM (исходные данные вызовов): ${alert.watchParam.ifBlank { "{}" }}\n" +
                     "ДАННЫЕ ОСНОВНОГО ИНСТРУМЕНТА (уже выполнен, не вызывай повторно без нужды):\n${primaryData ?: "(не требуется)"}"))
         repeat(6) {
-            val reply = ModelApi.rawMessages(msgs, key, baseUrl, http)
+            val reply = ModelApi.rawMessages(msgs, key, baseUrl, http, model)
             if (WatchEngine.isFireJson(reply)) {
                 val (fire, text) = WatchEngine.parseFire(reply)
                 val expected = requiredArtifacts(alert)
@@ -63,7 +64,7 @@ object BackgroundToolRunner {
                         val contentReply = ModelApi.raw(
                             "Подготовь ПОЛНОЕ содержимое файла для артефакта оповещения. Верни только JSON {\"new\":\"...\"} без markdown.",
                             "ПРАВИЛО: ${WatchEngine.ruleOf(alert)}\nИНСТРУКЦИИ: ${alert.instructions}\nГОТОВЫЙ РЕЗУЛЬТАТ: ${text.orEmpty()}\nФАЙЛ: $path",
-                            key, baseUrl, http
+                            key, baseUrl, http, model
                         )
                         val content = runCatching { parseAction(contentReply).new }.getOrNull()
                             ?.takeIf { it.isNotBlank() }
@@ -89,7 +90,7 @@ object BackgroundToolRunner {
                 val raw = ModelApi.raw(
                     WatchEngine.SYSTEM_PROMPT,
                     WatchEngine.buildToolText(alert, action.reply),
-                    key, baseUrl, http
+                    key, baseUrl, http, model
                 )
                 val (fire, text) = WatchEngine.parseFire(raw)
                 return RunResult(

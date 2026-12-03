@@ -167,7 +167,6 @@ import java.util.Date
 import java.util.Locale
 
 private const val BASE_URL = "https://api.deepseek.com/chat/completions"
-private const val MODEL = "deepseek-chat"
 private const val MAX_MODEL_STEPS = 100
 private const val YANDEX_SEARCH_URL = "https://searchapi.api.cloud.yandex.net/v2/web/search"
 /** Действия чтения данных — исполняются локально, результат возвращается модели. */
@@ -543,8 +542,29 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 )
             ) {
                 var apiKey by remember { mutableStateOf(storedKey) }
+                var modelName by remember { mutableStateOf(ModelSettings.selected(prefs)) }
+                var modelChoices by remember { mutableStateOf<List<String>>(emptyList()) }
+                var modelsLoading by remember { mutableStateOf(false) }
+                var modelsError by remember { mutableStateOf<String?>(null) }
+                fun loadModels(url: String, key: String) {
+                    if (url.isBlank() || key.isBlank()) {
+                        modelsError = "Сначала укажи API URL и ключ"
+                        return
+                    }
+                    modelsLoading = true
+                    modelsError = null
+                    lifecycleScope.launch {
+                        val result = ModelCatalog.fetch(url.trim(), key.trim(), client)
+                        modelChoices = result.models
+                        modelsError = result.error
+                        modelsLoading = false
+                    }
+                }
                 var apiUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_BASE_URL, BASE_URL) ?: BASE_URL) }
                 var showSettings by remember { mutableStateOf(storedKey.isBlank()) }
+                LaunchedEffect(showSettings) {
+                    if (showSettings && apiUrl.isNotBlank() && apiKey.isNotBlank()) loadModels(apiUrl, apiKey)
+                }
                 var biometricGateOn by remember { mutableStateOf(BiometricGate.isEnabled(prefs)) }
                 var biometricPromptActive by remember { mutableStateOf(false) }
                 var smsGranted by remember { mutableStateOf(false) }
@@ -735,7 +755,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             "Верни СТРОГО JSON {\"prompt_ids\":[номера]} — 1-4 id самых подходящих запросов по смыслу, иначе пустой массив. Ничего не придумывай."
                         val user = "ПУШ: ${ev.source}\n${ev.title}\n${ev.text}\n\nПРЕЖНИЕ ПРОМПТЫ:\n" +
                             candidates.mapIndexed { i, p -> "${i + 1}. $p" }.joinToString("\n")
-                        val raw = runCatching { ModelApi.raw(sys, user, apiKey, apiUrl, client) }.getOrNull()
+                        val raw = runCatching { ModelApi.raw(sys, user, apiKey, apiUrl, client, selectedModel()) }.getOrNull()
                         DebugLog.log("suggest", "model: $key -> ${raw?.take(100) ?: "null"}")
                         val ids = runCatching {
                             val arr = org.json.JSONObject(raw).optJSONArray("prompt_ids")
@@ -1201,7 +1221,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     lifecycleScope.launch {
                         val summary = runCatching {
                             val sys = "Дай название из 1-3 слов (без кавычек, без точки в конце) для действия, которое ассистент выполнил по запросу пользователя: «$q»"
-                            ModelApi.raw(sys, q, apiKey, apiUrl, client).trim().take(30)
+                            ModelApi.raw(sys, q, apiKey, apiUrl, client, selectedModel()).trim().take(30)
                         }.getOrNull()?.takeIf { it.isNotBlank() }
                         if (!summary.isNullOrBlank()) {
                             upsertTask(uid, summary, anchor, 1, 1, done = true, running = false, prompt = q)
@@ -1214,7 +1234,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     lifecycleScope.launch {
                         val sum = runCatching {
                             val sys = "Ты выполнял шаг многошагового плана пользователя. Дай ПОЛНЫЙ итог выполненного шага для пользователя (как твой reply):\nПЛАН: «$planText»\nОСТАЛОСЬ ПОСЛЕ ШАГА: «$remainderText»\nВерни только текст итога, без JSON и кавычек."
-                            ModelApi.raw(sys, "итог шага", apiKey, apiUrl, client).trim()
+                            ModelApi.raw(sys, "итог шага", apiKey, apiUrl, client, selectedModel()).trim()
                         }.getOrNull()?.takeIf { it.isNotBlank() }
                         if (!sum.isNullOrBlank()) {
                             val cur = messages.getOrNull(idx)
@@ -1662,7 +1682,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                     lifecycleScope.launch {
                                         val sum = runCatching {
                                             val sys = "Ты выполнял шаг многошагового плана пользователя. Дай ПОЛНЫЙ итог выполненного шага для пользователя (как твой reply):\nПЛАН: «$planQ0»\nОСТАЛОСЬ ПОСЛЕ ШАГА: «${PlanFlow.remainder(planQ0, planDone + 1)}»\nВерни только текст итога, без JSON и кавычек."
-                                            ModelApi.raw(sys, "итог шага", apiK, apiUrl, client).trim()
+                                            ModelApi.raw(sys, "итог шага", apiK, apiUrl, client, selectedModel()).trim()
                                         }.getOrNull()?.takeIf { it.isNotBlank() }
                                         if (!sum.isNullOrBlank()) {
                                             val l = (threads[key] ?: emptyList()).toMutableList()
@@ -1885,7 +1905,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 lifecycleScope.launch {
                                     val summary = runCatching {
                                         val sys = "Придумай очень короткое название (2-5 слов, без кавычек, без точки в конце) для действия, которое ассистент выполнил по запросу пользователя: «$q»"
-                                        ModelApi.raw(sys, q, apiKey, apiUrl, client).trim().take(40)
+                                        ModelApi.raw(sys, q, apiKey, apiUrl, client, selectedModel()).trim().take(40)
                                     }.getOrNull()?.takeIf { it.isNotBlank() }
                                     if (!summary.isNullOrBlank()) {
                                         upsertTask(runUid, summary, idx, 1, 1, done = true, running = false, prompt = q)
@@ -2240,11 +2260,20 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     SettingsScreen(
                         apiUrl = apiUrl,
                         apiKey = apiKey,
-                        onModelSave = { url, key ->
-                            prefs.edit().putString(Prefs.KEY_BASE_URL, url).apply()
-                            prefs.edit().putString(Prefs.KEY_API, SecurePrefs.encrypt(ctx, key)).apply()
+                        modelName = modelName,
+                        availableModels = modelChoices,
+                        modelsLoading = modelsLoading,
+                        modelsError = modelsError,
+                        onLoadModels = { url, key -> loadModels(url, key) },
+                        onModelSave = { url, key, model ->
+                            prefs.edit()
+                                .putString(Prefs.KEY_BASE_URL, url)
+                                .putString(Prefs.KEY_MODEL, model.ifBlank { ModelSettings.DEFAULT_MODEL })
+                                .putString(Prefs.KEY_API, SecurePrefs.encrypt(ctx, key))
+                                .apply()
                             apiUrl = url
                             apiKey = key
+                            modelName = model.ifBlank { ModelSettings.DEFAULT_MODEL }
                         },
                         cardActions = cardActions,
                         rsshubUrl = prefs.getString(Prefs.KEY_RSSHUB_URL, "") ?: "",
@@ -2804,9 +2833,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 Верни только текст вопроса без JSON, markdown-заголовков и пояснений о выполнении.
 """.trimIndent()
 
+    private fun selectedModel(): String =
+        ModelSettings.selected(getSharedPreferences(Prefs.NAME, MODE_PRIVATE))
+
     private suspend fun planQuestionText(plan: String, step: String, key: String, url: String, client: okhttp3.OkHttpClient): String {
         val raw = runCatching {
-            ModelApi.raw(PLAN_QUESTION_SYSTEM, "СЦЕНАРИЙ:\n$plan\n\nТЕКУЩИЙ ШАГ: $step", key, url, client)
+            ModelApi.raw(PLAN_QUESTION_SYSTEM, "СЦЕНАРИЙ:\n$plan\n\nТЕКУЩИЙ ШАГ: $step", key, url, client, selectedModel())
         }.getOrNull().orEmpty().trim()
         val reply = Regex("\\\"reply\\\"\\s*:\\s*\\\"((?:[^\\\"\\\\]|\\\\.)*)\\\"")
             .find(raw)?.groupValues?.get(1)?.replace("\\n", "\n")?.replace("\\\"", "\"")
@@ -3047,7 +3079,7 @@ $mem
         val baseUrl = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
             .getString(Prefs.KEY_BASE_URL, BASE_URL) ?: BASE_URL
         val body = JSONObject()
-            .put("model", MODEL)
+            .put("model", ModelSettings.selected(getSharedPreferences(Prefs.NAME, MODE_PRIVATE)))
             .put("messages", messages)
             .toString()
 
@@ -3107,7 +3139,7 @@ $mem
         val baseUrl = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
             .getString(Prefs.KEY_BASE_URL, BASE_URL) ?: BASE_URL
         val body = JSONObject()
-            .put("model", MODEL)
+            .put("model", ModelSettings.selected(getSharedPreferences(Prefs.NAME, MODE_PRIVATE)))
             .put("stream", true)
             .put("messages", messages)
             .toString()
@@ -3161,7 +3193,7 @@ $mem
                             try {
                                 val obj = JSONObject(payload)
                                 val delta = obj.optJSONArray("choices")?.optJSONObject(0)
-                                    ?.optJSONObject("delta")?.optString("content") ?: ""
+                                    ?.optJSONObject("delta")?.let { ModelSettings.contentText(it) }.orEmpty()
                                 if (delta.isNotEmpty()) {
                                     sb.append(delta)
                                     uiBuf.append(delta)
@@ -6601,7 +6633,12 @@ private fun LauncherSettingsBlock() {
 private fun SettingsScreen(
     apiUrl: String,
     apiKey: String,
-    onModelSave: (String, String) -> Unit,
+    modelName: String,
+    availableModels: List<String>,
+    modelsLoading: Boolean,
+    modelsError: String?,
+    onLoadModels: (String, String) -> Unit,
+    onModelSave: (String, String, String) -> Unit,
     cardActions: CardActions,
     rsshubUrl: String,
     corsUrl: String,
@@ -6629,6 +6666,8 @@ private fun SettingsScreen(
 ) {
     var urlInput by remember { mutableStateOf(apiUrl) }
     var keyInput by remember { mutableStateOf(apiKey) }
+    var modelInput by remember(modelName) { mutableStateOf(modelName) }
+    var modelMenu by remember { mutableStateOf(false) }
     BackHandler(onBack = onClose)
     Column(
         Modifier
@@ -6682,8 +6721,58 @@ private fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
+            Spacer(Modifier.height(8.dp))
+            Text("Модель", fontSize = 13.sp, color = DsHint)
+            Spacer(Modifier.height(4.dp))
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = modelInput,
+                    onValueChange = { modelInput = it },
+                    placeholder = { Text("ID модели провайдера") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    trailingIcon = {
+                        Text(
+                            "▾",
+                            color = DsIcon,
+                            modifier = Modifier
+                                .clickable(enabled = availableModels.isNotEmpty()) { modelMenu = true }
+                                .padding(10.dp)
+                        )
+                    }
+                )
+                DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
+                    availableModels.forEach { id ->
+                        DropdownMenuItem(
+                            text = { Text(id, fontFamily = Mono, fontSize = 12.sp) },
+                            onClick = {
+                                modelInput = id
+                                modelMenu = false
+                            }
+                        )
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = { onLoadModels(urlInput.trim(), keyInput.trim()) },
+                    enabled = !modelsLoading
+                ) { Text(if (modelsLoading) "Загружаю модели…" else "Загрузить модели") }
+                if (availableModels.isNotEmpty()) {
+                    Text("${availableModels.size} доступно", fontSize = 11.sp, color = DsHint)
+                }
+            }
+            Text(
+                "Список запрашивается у любого провайдера через /models по указанному URL. Если endpoint недоступен, ID можно ввести вручную.",
+                fontSize = 11.sp, color = DsHint
+            )
+            modelsError?.let {
+                Text("Список не загружен: $it", fontSize = 11.sp, color = Color(0xFFC0554C))
+            }
             Spacer(Modifier.height(10.dp))
-            RoundIconButton(R.drawable.ic_check, "Сохранить") { onModelSave(urlInput.trim(), keyInput.trim()) }
+            RoundIconButton(R.drawable.ic_check, "Сохранить") {
+                onModelSave(urlInput.trim(), keyInput.trim(), modelInput.trim())
+            }
 
             SectionHeader("Безопасность")
             Row(

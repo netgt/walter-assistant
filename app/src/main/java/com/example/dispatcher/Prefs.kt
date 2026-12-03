@@ -5,6 +5,7 @@ object Prefs {
     const val NAME = "dispatcher_prefs"
     const val KEY_API = "api_key"
     const val KEY_BASE_URL = "base_url"
+    const val KEY_MODEL = "model_name"
     const val KEY_MESSAGES = "messages"
     const val KEY_LAST = "last_user"
     const val KEY_PENDING = "pending_events"
