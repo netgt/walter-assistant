@@ -45,4 +45,14 @@ class ActionConfirmationTest {
         ActionConfirmation.confirmPending("", 1001)
         assertFalse(ActionConfirmation.consume("tg_send", "chat|text", 1001 + 120_001))
     }
+
+    @Test
+    fun preparingAnotherActionDoesNotErasePendingAction() {
+        ActionConfirmation.prepare("tg_send", "chat|text", 1000)
+        ActionConfirmation.prepare("mail_send", "to|subject", 1001)
+        ActionConfirmation.confirmPending("", 1002)
+        assertTrue(ActionConfirmation.consume("mail_send", "to|subject", 1003))
+        ActionConfirmation.confirmPending("", 1004)
+        assertTrue(ActionConfirmation.consume("tg_send", "chat|text", 1005))
+    }
 }

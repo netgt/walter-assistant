@@ -383,8 +383,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     /** Наш экран на переднем плане? (для фолбэка «contentIntent не открыл экран») */
     @Volatile var walterForeground = true
         private set
-    private var lastUserText = ""
-    private var lastUserConfirmAt = 0L
     @Volatile private var watchMode = false
 
     override fun onResume() {
@@ -548,6 +546,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 var apiUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_BASE_URL, BASE_URL) ?: BASE_URL) }
                 var showSettings by remember { mutableStateOf(storedKey.isBlank()) }
                 var biometricGateOn by remember { mutableStateOf(BiometricGate.isEnabled(prefs)) }
+                var biometricPromptActive by remember { mutableStateOf(false) }
                 var smsGranted by remember { mutableStateOf(false) }
                 var readSmsGranted by remember { mutableStateOf(false) }
                 var pushAccess by remember { mutableStateOf(false) }
@@ -1088,6 +1087,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     rememberText("agent", replyText, key)
                 }
 
+                /** Открывает биометрию для конкретной карточки подтверждения; назначается ниже. */
+                var requestBioConfirm: (Msg, EventInfo?, String?) -> Unit = { _, _, _ -> }
                 fun threadSend(ev: EventInfo, q0: String, extra: String, initialStatus: String = "Думаю", threadKeyOverride: String? = null) {
                     val q = q0.trim()
                     if (q.isEmpty()) return
@@ -1159,6 +1160,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 activeTasks = activeTasks.filter { it.threadKey != key }
                                 scrollThread = key
                                 scrollThreadSignal++
+                                requestBioConfirm(confirmList.last(), ev, key)
                                 return@launch
                             }
                             val finalList = (threads[key] ?: withUser).dropLast(1) + Msg(false, reply, files = replyFiles, events = cardEvents, toolsChain = shownTools)
@@ -1344,9 +1346,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         }
                         msgs2!!.put(org.json.JSONObject().put("role", "user")
                             .put("content",
-                                "СНАЧАЛА оцени ответ пользователя: подтверждение это или нет. Пользователь написал: «$userText». Если это подтверждение — продолжай выполнение плана; " +
-                                "если отмена или другой запрос — отвечай по существу (при отмене останови план и сообщи об этом)." +
-                                " ЕСЛИ сводка/итог предыдущего шага ещё не была показана пользователю — верни её СЕЙЧАС ПОЛНОСТЬЮ в reply.$nextHint$questionHint$inputHint"))
+                                if (userText == BiometricGate.CONFIRMED_TEXT) {
+                                    "Действие УЖЕ подтверждено биометрией. Немедленно повтори исходное целевое действие с confirmed=true и выполни его. Не вызывай ask_confirm, не проси текстовое подтверждение и не задавай вопросов. После выполнения верни chat с результатом.$nextHint"
+                                } else {
+                                    "СНАЧАЛА оцени ответ пользователя: подтверждение это или нет. Пользователь написал: «$userText». Если это подтверждение — продолжай выполнение плана; " +
+                                    "если отмена или другой запрос — отвечай по существу (при отмене останови план и сообщи об этом)." +
+                                    " ЕСЛИ сводка/итог предыдущего шага ещё не была показана пользователю — верни её СЕЙЧАС ПОЛНОСТЬЮ в reply.$nextHint$questionHint$inputHint"
+                                }))
                         val used = mutableSetOf<String>()
                         var liveStatus = "Думаю"
                         var deltaStarted = false
@@ -1356,6 +1362,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             resumeLoop(
                                 msgs2!!, userText, key, plan = plan,
                                 planQ0 = planQ0, planDone = planDone,
+                                biometricConfirmed = userText == BiometricGate.CONFIRMED_TEXT,
                                 planActionStart = planDone * 2 + if (suppliedInput.isNotBlank() && PlanFlow.isQuestionStep(PlanFlow.nextStep(planQ0, planDone))) 1 else 0,
                                 onStatus = { st ->
                                     liveStatus = st
@@ -1464,6 +1471,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         persist()
                         scrollSignal++
                         scrollMsg = mi
+                        messages.lastOrNull { it.askConfirm != null && it.resumeMsgs != null }
+                            ?.let { requestBioConfirm(it, null, null) }
                     }.track(resumeUid) {
                         val cur = messages.getOrNull(newIdx)
                         if (cur != null && !cur.text.contains("Остановлено")) {
@@ -1595,15 +1604,20 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         }
                         msgs2!!.put(org.json.JSONObject().put("role", "user")
                             .put("content",
-                                "СНАЧАЛА оцени ответ пользователя: подтверждение это или нет. Пользователь написал: «$userText». Если это подтверждение — продолжай выполнение плана; " +
-                                "если отмена или другой запрос — отвечай по существу (при отмене останови план и сообщи об этом)." +
-                                " ЕСЛИ сводка/итог предыдущего шага ещё не была показана пользователю — верни её СЕЙЧАС ПОЛНОСТЬЮ в reply.$nextHint$questionHint$inputHint"))
+                                if (userText == BiometricGate.CONFIRMED_TEXT) {
+                                    "Действие УЖЕ подтверждено биометрией. Немедленно повтори исходное целевое действие с confirmed=true и выполни его. Не вызывай ask_confirm, не проси текстовое подтверждение и не задавай вопросов. После выполнения верни chat с результатом.$nextHint"
+                                } else {
+                                    "СНАЧАЛА оцени ответ пользователя: подтверждение это или нет. Пользователь написал: «$userText». Если это подтверждение — продолжай выполнение плана; " +
+                                    "если отмена или другой запрос — отвечай по существу (при отмене останови план и сообщи об этом)." +
+                                    " ЕСЛИ сводка/итог предыдущего шага ещё не была показана пользователю — верни её СЕЙЧАС ПОЛНОСТЬЮ в reply.$nextHint$questionHint$inputHint"
+                                }))
                         val used = mutableSetOf<String>()
                         var tDeltaStarted = false
                         val out = runCatching {
                             resumeLoop(
                                 msgs2!!, userText, apiK, plan = plan,
                                 planQ0 = planQ0, planDone = planDone,
+                                biometricConfirmed = userText == BiometricGate.CONFIRMED_TEXT,
                                 planActionStart = planDone * 2 + if (suppliedInput.isNotBlank() && PlanFlow.isQuestionStep(PlanFlow.nextStep(planQ0, planDone))) 1 else 0,
                                 onStatus = { st ->
                                     val l2 = threads[key] ?: return@resumeLoop
@@ -1690,6 +1704,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             }
                             threads = threads + (key to l3)
                             saveThread(prefs, key, l3)
+                            l3.lastOrNull { it.askConfirm != null && it.resumeMsgs != null }
+                                ?.let { requestBioConfirm(it, ev, key) }
                         }
                         scrollThread = key
                         scrollThreadSignal++
@@ -1706,43 +1722,60 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     }
                 }
 
+                // Биометрия полностью заменяет текстовое подтверждение: один prompt на карточку.
+                requestBioConfirm = { confirm, ev, threadKey ->
+                    if (biometricGateOn && !confirm.planInput && confirm.askConfirm != null && confirm.resumeMsgs != null) {
+                        if (!BiometricGate.canUse(ctx)) {
+                            Toast.makeText(ctx, "Биометрия недоступна — отключи опцию в настройках", Toast.LENGTH_SHORT).show()
+                        } else if (!biometricPromptActive) {
+                            biometricPromptActive = true
+                            val subtitle = confirm.askConfirm.orEmpty()
+                                .replace("**", "").replace(Regex("\\s+"), " ").trim().take(220)
+                            BiometricGate.prompt(
+                                this@MainActivity,
+                                "Walter",
+                                subtitle.ifBlank { "Подтверждение действия" },
+                                onSuccess = {
+                                    biometricPromptActive = false
+                                    ActionConfirmation.confirmPending(confirm.askConfirm.orEmpty())
+                                    DebugLog.log("bio-gate", "подтверждено, продолжаем без текста")
+                                    if (ev != null && threadKey != null) {
+                                        resumeThreadConfirm(ev, threadKey, confirm, BiometricGate.CONFIRMED_TEXT)
+                                    } else {
+                                        resumeConfirm(confirm, BiometricGate.CONFIRMED_TEXT)
+                                    }
+                                },
+                                onFail = { message ->
+                                    biometricPromptActive = false
+                                    Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        }
+                    }
+                }
+
                 /** Отправка в прямой чат: локальные команды, оповещения, планы и инструменты. */
                 fun dispatchMessage(q0: String) {
                     DebugLog.log("plan-capture", "enter: $q0")
                     val q = q0.trim()
                     if (q.isEmpty()) return
-                    lastUserText = q
 
-                    // Текстовое подтверждение продолжает сохранённый план.
+                    // При включённой биометрии даже ручной ввод ведёт в тот же guarded prompt.
                     val confirmMsg = messages.lastOrNull { (it.askConfirm != null || it.planInput) && it.resumeMsgs != null }
                     DebugLog.log("plan-capture", "q=$q confirm=${confirmMsg != null} lastAsk=${messages.lastOrNull()?.askConfirm != null}")
                     if (confirmMsg != null) {
-                        fun proceed() {
-                            input = ""
-                            lastUser = q
-                            if (PlanFlow.isConfirmation(q)) {
-                                lastUserConfirmAt = System.currentTimeMillis()
-                                ActionConfirmation.confirmPending(confirmMsg.askConfirm ?: "")
-                            } else {
-                                ActionConfirmation.reset()
-                            }
-                            resumeConfirm(confirmMsg, q)
+                        if (biometricGateOn && PlanFlow.isConfirmation(q)) {
+                            requestBioConfirm(confirmMsg, null, null)
+                            return
                         }
-                        // Биометрический чекпоинт: «подтверди» сначала проходит через сканер.
-                        DebugLog.log("bio-gate", "confirm: on=$biometricGateOn isConfirm=${PlanFlow.isConfirmation(q)} canUse=${BiometricGate.canUse(ctx)}")
-                        if (biometricGateOn && PlanFlow.isConfirmation(q) && BiometricGate.canUse(ctx)) {
-                            BiometricGate.prompt(
-                                this@MainActivity,
-                                "Walter",
-                                "Биометрическое подтверждение действия",
-                                onSuccess = { proceed() },
-                                onFail = { message -> Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show() }
-                            )
-                        } else if (biometricGateOn && PlanFlow.isConfirmation(q)) {
-                            Toast.makeText(ctx, "Биометрия недоступна — отключи опцию в настройках", Toast.LENGTH_SHORT).show()
+                        input = ""
+                        lastUser = q
+                        if (PlanFlow.isConfirmation(q)) {
+                            ActionConfirmation.confirmPending(confirmMsg.askConfirm ?: "")
                         } else {
-                            proceed()
+                            ActionConfirmation.reset()
                         }
+                        resumeConfirm(confirmMsg, q)
                         return
                     }
 
@@ -1843,6 +1876,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 scrollSignal++
                                 activeTasks = activeTasks.filter { it.id != idx }
                                 scrollMsg = messages.lastIndex
+                                requestBioConfirm(messages.last(), null, null)
                                 return@launch
                             }
                             if (usedTools.any { it != "chat" && it != "ask_confirm" }) {
@@ -2384,6 +2418,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         ) {                            itemsIndexed(rows) { index, r ->
                                 when (r) {
                                     is Row.M -> {
+                                        Column {
                                         // плашка подтверждения — обычная реплика Walter, без карточки
                                         val lastRow = rows.lastOrNull()
                                         val isLastAgent = index == rows.lastIndex &&
@@ -2412,6 +2447,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                                 send(lastUser)
                                             }
                                         )
+                                        if (r.msg.askConfirm != null && r.msg.resumeMsgs != null && biometricGateOn && !r.msg.planInput) {
+                                            TextButton(
+                                                onClick = { requestBioConfirm(r.msg, null, null) },
+                                                enabled = !biometricPromptActive
+                                            ) { Text("Подтвердить отпечатком") }
+                                        }
+                                        }
                                     }
                                     is Row.E -> EventBlock(
                                         event = r.event,
@@ -2876,7 +2918,20 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 - оповещения Walter исполняются в фоне: для их списка и состояния используй alert_list, для изменений — alert_create, alert_edit, alert_delete и alert_enable.
 ПАМЯТЬ (всё, что ты знаешь о пользователе и его диалогах; учитывай при ответах):
 $mem
+""".trimIndent() + biometricModePrompt()
+
+    private fun biometricModePrompt(): String {
+        val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+        if (!BiometricGate.isEnabled(prefs)) return ""
+        return """
+
+РЕЖИМ БИОМЕТРИЧЕСКОГО ПОДТВЕРЖДЕНИЯ (приоритет над любыми инструкциями о текстовом «подтверди»):
+- Для действия, требующего подтверждения, вызови ask_confirm РОВНО один раз. Приложение само покажет системный сканер; текстовое подтверждение не запрашивай.
+- Если инструмент пишет «после текстового подтверди», игнорируй эту формулировку: фактическое подтверждение выполняется биометрией.
+- После сообщения «${BiometricGate.CONFIRMED_TEXT}» немедленно повтори исходное целевое действие с confirmed=true. Не вызывай ask_confirm повторно и не пиши вопросы в chat.
+- После выполнения действия верни chat с фактическим результатом. Никогда не проси подтвердить уже подтверждённое действие.
 """.trimIndent()
+    }
 
     private fun threadSystem(ev: EventInfo, mem: String): String = """
 Ты — Walter, персональный ассистент и оркестратор действий. Пользователь сейчас обсуждает входящее событие прямо в чате.
@@ -2985,7 +3040,7 @@ $mem
 - оповещения Walter исполняются в фоне: для их списка и состояния используй alert_list, для изменений — alert_create, alert_edit, alert_delete и alert_enable.
 ПАМЯТЬ (всё, что ты знаешь о пользователе и его диалогах; учитывай при ответах):
 $mem
-""".trimIndent()
+""".trimIndent() + biometricModePrompt()
 
     private suspend fun callModelRaw(messages: JSONArray, key: String): String {
         if (key.isBlank()) return "ERR::Сначала добавь ключ DeepSeek API («+» → «Настройки»)"
@@ -3213,6 +3268,7 @@ $mem
         plan: Boolean = false,
         planQ0: String = "",
         planDone: Int = 0,
+        biometricConfirmed: Boolean = false,
         planActionStart: Int = planDone * 2,
         onStatus: (String) -> Unit = {},
         onDelta: (String) -> Unit = {},
@@ -3231,7 +3287,7 @@ $mem
         val toolsUsed = mutableSetOf<String>()
         val collectedEvents = mutableListOf<EventInfo>()
         try {
-            return runLoopInternal(msgs, q, key, "Думаю", onStatus, onDelta, collected, toolsUsed, collectedEvents, onTool)
+            return runLoopInternal(msgs, q, key, "Думаю", onStatus, onDelta, collected, toolsUsed, collectedEvents, onTool, biometricConfirmed)
         } finally {
             onFiles(collected.distinctBy { it.path })
             onTools(toolsUsed.toSet())
@@ -3249,8 +3305,10 @@ $mem
         collected: MutableList<FileRef>,
         toolsUsed: MutableSet<String>,
         collectedEvents: MutableList<EventInfo>,
-        onTool: (String) -> Unit = {}
+        onTool: (String) -> Unit = {},
+        biometricConfirmed: Boolean = false
     ): String {
+        var biometricCorrectionUsed = false
         repeat(MAX_MODEL_STEPS) {
             currentCoroutineContext().ensureActive()
             val buf = StringBuilder()
@@ -3409,6 +3467,15 @@ $mem
             } else if (action.action == "ask_confirm") {
                 toolsUsed += action.action
                 onTool(action.action)
+                if (biometricConfirmed && !planMode && !biometricCorrectionUsed) {
+                    // Одна коррекция ошибочного повторного вопроса; плановые границы не затрагиваются.
+                    biometricCorrectionUsed = true
+                    DebugLog.log("bio-gate", "повторный ask_confirm заблокирован")
+                    msgs.put(JSONObject().put("role", "user").put("content",
+                        "Биометрическое подтверждение УЖЕ выполнено. Не вызывай ask_confirm повторно. Немедленно повтори исходное целевое действие с confirmed=true; если оно уже выполнено — верни chat с результатом."))
+                } else if (biometricConfirmed && !planMode) {
+                    return "Подтверждение биометрией получено, но модель не продолжила исходное действие. Повтори исходный запрос."
+                } else {
                 if (!planMode) ActionConfirmation.notePrompt(action.query ?: action.reply ?: "")
                 if (planMode && planConfirmDone < planConfirms) {
                     val currentStep = PlanFlow.nextActionStep(planQ, planActionIndex)
@@ -3428,9 +3495,21 @@ $mem
                     // Вне плана ask_confirm — реальная граница: ждём текста пользователя.
                     return "CONFIRM::" + (action.query ?: action.reply ?: "")
                 }
+                }
             } else {
                 toolsUsed += action.action
                 onTool(action.action)
+                if (biometricConfirmed && !planMode && action.action == "chat" &&
+                    BiometricGate.isRepeatedTextRequest(action.reply.orEmpty())) {
+                    if (!biometricCorrectionUsed) {
+                        biometricCorrectionUsed = true
+                        DebugLog.log("bio-gate", "повторный текстовый вопрос заблокирован")
+                        msgs.put(JSONObject().put("role", "user").put("content",
+                            "Не проси текстовое подтверждение: биометрия уже пройдена. Выполни исходное действие с confirmed=true или верни фактический результат, если оно уже выполнено."))
+                    } else {
+                        return "Подтверждение биометрией получено, но модель снова запросила текстовое подтверждение. Повтори исходный запрос."
+                    }
+                } else
                 // план не закончен: текст уже выведен стримером — просто ставим плашку следующего шага
                 if (action.action == "chat" && planMode && planConfirmDone < planConfirms) {
                     val currentStep = PlanFlow.nextActionStep(planQ, planActionIndex)
@@ -4038,15 +4117,30 @@ $mem
         }
     }
 
+    private fun mailPayload(o: JSONObject): String {
+        val normalized = JSONObject()
+            .put("accountId", o.optString("accountId"))
+            .put("account", o.optString("account"))
+            .put("to", o.optString("to").trim())
+            .put("subject", o.optString("subject"))
+            .put("body", o.optString("body"))
+        val attachments = o.optJSONArray("attachments")
+        normalized.put("attachments", attachments?.toString() ?: "[]")
+        return normalized.toString()
+    }
+
     private suspend fun mailSendData(query: String): String {
         val o = runCatching { JSONObject(query) }.getOrNull()
             ?: return "Для mail_send нужен JSON: to, subject, body, attachments; после ask_confirm добавь confirmed=true."
         val confirmed = o.optBoolean("confirmed", false)
-        val recentConfirmation = lastUserConfirmAt > 0 &&
-            System.currentTimeMillis() - lastUserConfirmAt < 120_000 &&
-            PlanFlow.isConfirmation(lastUserText)
-        if (!confirmed || !recentConfirmation) {
-            return "Письмо НЕ отправлено. Сначала вызови ask_confirm с темой, получателем и вложениями. После текстового «подтверди» повтори mail_send с confirmed=true."
+        val payload = mailPayload(o)
+        if (!confirmed) {
+            ActionConfirmation.prepare("mail_send", payload)
+            return "Письмо НЕ отправлено. Сначала вызови ask_confirm с темой, получателем и вложениями. После подтверждения пользователя повтори mail_send с confirmed=true."
+        }
+        if (!ActionConfirmation.consume("mail_send", payload)) {
+            ActionConfirmation.prepare("mail_send", payload)
+            return "Письмо НЕ отправлено: подтверждение отсутствует, уже использовано или содержимое изменилось. Вызови ask_confirm заново."
         }
         val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
         val accounts = MailAccounts.fromJson(SecurePrefs.read(this, prefs, Prefs.KEY_MAIL_ACCOUNTS, ""))

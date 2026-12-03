@@ -20,11 +20,18 @@ import javax.crypto.SecretKey
  */
 object BiometricGate {
     const val KEY_ENABLED = "biometric_gate_enabled"
+    const val CONFIRMED_TEXT = "Подтверждено биометрией"
     private const val KEYSTORE = "AndroidKeyStore"
     private const val ALIAS = "walter_biometric_gate"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
     fun isEnabled(prefs: SharedPreferences): Boolean = prefs.getBoolean(KEY_ENABLED, false)
+
+    /** Модель иногда просит текстовое подтверждение даже после биометрии — это надо исправить в цикле. */
+    fun isRepeatedTextRequest(text: String): Boolean = Regex(
+        "(подтверди(?:те)?(?![a-zа-я])|напиши(?:те)?\\s+['«]?подтвержд|требуется\\s+(?:текстовое\\s+)?подтвержд|нужно\\s+(?:текстовое\\s+)?подтвержд)"
+    ).containsMatchIn(text.lowercase())
+
 
     fun setEnabled(prefs: SharedPreferences, enabled: Boolean) {
         prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
