@@ -214,7 +214,8 @@ object WatchEngine {
         event: WatchEvent,
         key: String,
         baseUrl: String,
-        client: OkHttpClient
+        client: OkHttpClient,
+        model: String
     ): Pair<String?, String?> {
         val initialState = executeFileAction(alert, IntendedAction(
             action = "read_file", app = null, title = null, whenStr = null, address = null, reply = null,
@@ -225,7 +226,7 @@ object WatchEngine {
                 buildUserText(alert, listOf(event)) + "\n\nТЕКУЩЕЕ СОСТОЯНИЕ (read_file):\n$initialState"))
         var stateChanged = false
         repeat(8) {
-            val reply = ModelApi.rawMessages(msgs, key, baseUrl, client)
+            val reply = ModelApi.rawMessages(msgs, key, baseUrl, client, model)
             DebugLog.log("watch-state", "${alert.name}: модель -> ${reply.take(140)}")
             msgs.put(JSONObject().put("role", "assistant").put("content", reply))
             val action = runCatching { parseAction(reply) }.getOrElse { extractAction(reply) }
@@ -318,6 +319,7 @@ object WatchEngine {
     ): List<Triple<AlertDef, String, String?>> {
         val fired = mutableListOf<Triple<AlertDef, String, String?>>()
         val key = SecurePrefs.read(ctx, prefs, Prefs.KEY_API, "").trim()
+        val model = ModelSettings.selected(prefs)
         if (key.isBlank()) return fired
         val baseUrl = prefs.getString(Prefs.KEY_BASE_URL, "https://api.deepseek.com/chat/completions")
             ?: "https://api.deepseek.com/chat/completions"
@@ -335,13 +337,13 @@ object WatchEngine {
             }
             val reply = if (stateful) {
                 stateLocks.getOrPut(alert.id) { Mutex() }.withLock {
-                    runCatching { evaluateWithFileState(alert, event, key, baseUrl, client) }
+                    runCatching { evaluateWithFileState(alert, event, key, baseUrl, client, model) }
                         .onFailure { DebugLog.log("watch-state", "${alert.name}: ошибка цикла: ${it.message ?: it.javaClass.simpleName}") }
                         .getOrNull()
                 }
             } else {
                 val raw = runCatching {
-                    ModelApi.raw(SYSTEM_PROMPT, buildUserText(alert, listOf(event)), key, baseUrl, client)
+                    ModelApi.raw(SYSTEM_PROMPT, buildUserText(alert, listOf(event)), key, baseUrl, client, model)
                 }.getOrNull()
                 val (fire, text) = raw?.let { parseFire(it) } ?: (false to null)
                 (if (fire) text else null) to (if (fire) raw?.let { parseFirePrompt(it) } else null)

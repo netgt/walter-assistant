@@ -15,19 +15,30 @@ import org.json.JSONObject
  */
 object ModelApi {
 
-    const val MODEL = "deepseek-chat"
-
-    suspend fun raw(system: String, user: String, key: String, baseUrl: String, client: OkHttpClient): String {
+    suspend fun raw(
+        system: String,
+        user: String,
+        key: String,
+        baseUrl: String,
+        client: OkHttpClient,
+        model: String = ModelSettings.DEFAULT_MODEL
+    ): String {
         val msgs = JSONArray()
             .put(JSONObject().put("role", "system").put("content", system))
             .put(JSONObject().put("role", "user").put("content", user))
-        return rawMessages(msgs, key, baseUrl, client)
+        return rawMessages(msgs, key, baseUrl, client, model)
     }
 
     /** Многоходовый вызов для фонового tool-loop: история передаётся целиком. */
-    suspend fun rawMessages(msgs: JSONArray, key: String, baseUrl: String, client: OkHttpClient): String {
+    suspend fun rawMessages(
+        msgs: JSONArray,
+        key: String,
+        baseUrl: String,
+        client: OkHttpClient,
+        model: String = ModelSettings.DEFAULT_MODEL
+    ): String {
         val body = JSONObject()
-            .put("model", MODEL)
+            .put("model", model)
             .put("messages", msgs)
             .put("stream", false)
             .toString()
@@ -41,7 +52,7 @@ object ModelApi {
                 call.execute().use { r ->
                     if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}")
                     val o = JSONObject(r.body?.string() ?: "{}")
-                    o.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+                    ModelSettings.contentText(o.getJSONArray("choices").getJSONObject(0).getJSONObject("message"))
                 }
             }
         }
