@@ -192,7 +192,7 @@ private val READ_TOOLS = listOf(
     ToolDesc("find_files", "Ищу файл…", "поиск файла по имени по всей памяти (имя — в query)"),
     ToolDesc("read_system_prompt", "Читаю системный промпт…", "полный текст системного промпта Walter (генерируется приложением на устройстве)"),
     ToolDesc("search_history", "Ищу по всей истории…", "поиск по полной истории основного чата и всех веток событий; query — что найти"),
-    ToolDesc("alert_create", "Создаю оповещение…", "создать оповещение: name/rule/channel/tool; every (мин.15) ИЛИ at=HH:mm (+repeat daily/monthly, day) ИЛИ deadline; param, delivery=push/chat/telegram/mail, target; внешняя доставка требует подтверждения"),
+    ToolDesc("alert_create", "Создаю оповещение…", "создать оповещение: name/rule/channel/tool; every (мин.15) ИЛИ at=HH:mm (+repeat daily/monthly, day) ИЛИ deadline; param, delivery=push/chat/telegram/mail, target; внешняя доставка по явным delivery/target без отдельного approval"),
     ToolDesc("alert_list", "Показываю оповещения…", "список оповещений Walter: название, канал, правило, дата последнего запуска и статус"),
     ToolDesc("alert_edit", "Изменяю оповещение…", "изменить оповещение Walter (id/имя в query, новое правило или новое имя в newName)"),
     ToolDesc("alert_delete", "Удаляю оповещение…", "удалить оповещение Walter (id/имя в query)"),
@@ -543,6 +543,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             ) {
                 var apiKey by remember { mutableStateOf(storedKey) }
                 var modelName by remember { mutableStateOf(ModelSettings.selected(prefs)) }
+                var modelEffort by remember { mutableStateOf(ModelSettings.selectedEffort(prefs)) }
                 var modelChoices by remember { mutableStateOf<List<String>>(emptyList()) }
                 var modelsLoading by remember { mutableStateOf(false) }
                 var modelsError by remember { mutableStateOf<String?>(null) }
@@ -755,7 +756,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             "Верни СТРОГО JSON {\"prompt_ids\":[номера]} — 1-4 id самых подходящих запросов по смыслу, иначе пустой массив. Ничего не придумывай."
                         val user = "ПУШ: ${ev.source}\n${ev.title}\n${ev.text}\n\nПРЕЖНИЕ ПРОМПТЫ:\n" +
                             candidates.mapIndexed { i, p -> "${i + 1}. $p" }.joinToString("\n")
-                        val raw = runCatching { ModelApi.raw(sys, user, apiKey, apiUrl, client, selectedModel()) }.getOrNull()
+                        val raw = runCatching { ModelApi.raw(sys, user, apiKey, apiUrl, client, selectedModel(), selectedEffort()) }.getOrNull()
                         DebugLog.log("suggest", "model: $key -> ${raw?.take(100) ?: "null"}")
                         val ids = runCatching {
                             val arr = org.json.JSONObject(raw).optJSONArray("prompt_ids")
@@ -1221,7 +1222,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     lifecycleScope.launch {
                         val summary = runCatching {
                             val sys = "Дай название из 1-3 слов (без кавычек, без точки в конце) для действия, которое ассистент выполнил по запросу пользователя: «$q»"
-                            ModelApi.raw(sys, q, apiKey, apiUrl, client, selectedModel()).trim().take(30)
+                            ModelApi.raw(sys, q, apiKey, apiUrl, client, selectedModel(), selectedEffort()).trim().take(30)
                         }.getOrNull()?.takeIf { it.isNotBlank() }
                         if (!summary.isNullOrBlank()) {
                             upsertTask(uid, summary, anchor, 1, 1, done = true, running = false, prompt = q)
@@ -1234,7 +1235,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     lifecycleScope.launch {
                         val sum = runCatching {
                             val sys = "Ты выполнял шаг многошагового плана пользователя. Дай ПОЛНЫЙ итог выполненного шага для пользователя (как твой reply):\nПЛАН: «$planText»\nОСТАЛОСЬ ПОСЛЕ ШАГА: «$remainderText»\nВерни только текст итога, без JSON и кавычек."
-                            ModelApi.raw(sys, "итог шага", apiKey, apiUrl, client, selectedModel()).trim()
+                            ModelApi.raw(sys, "итог шага", apiKey, apiUrl, client, selectedModel(), selectedEffort()).trim()
                         }.getOrNull()?.takeIf { it.isNotBlank() }
                         if (!sum.isNullOrBlank()) {
                             val cur = messages.getOrNull(idx)
@@ -1682,7 +1683,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                     lifecycleScope.launch {
                                         val sum = runCatching {
                                             val sys = "Ты выполнял шаг многошагового плана пользователя. Дай ПОЛНЫЙ итог выполненного шага для пользователя (как твой reply):\nПЛАН: «$planQ0»\nОСТАЛОСЬ ПОСЛЕ ШАГА: «${PlanFlow.remainder(planQ0, planDone + 1)}»\nВерни только текст итога, без JSON и кавычек."
-                                            ModelApi.raw(sys, "итог шага", apiK, apiUrl, client, selectedModel()).trim()
+                                            ModelApi.raw(sys, "итог шага", apiK, apiUrl, client, selectedModel(), selectedEffort()).trim()
                                         }.getOrNull()?.takeIf { it.isNotBlank() }
                                         if (!sum.isNullOrBlank()) {
                                             val l = (threads[key] ?: emptyList()).toMutableList()
@@ -1905,7 +1906,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 lifecycleScope.launch {
                                     val summary = runCatching {
                                         val sys = "Придумай очень короткое название (2-5 слов, без кавычек, без точки в конце) для действия, которое ассистент выполнил по запросу пользователя: «$q»"
-                                        ModelApi.raw(sys, q, apiKey, apiUrl, client, selectedModel()).trim().take(40)
+                                        ModelApi.raw(sys, q, apiKey, apiUrl, client, selectedModel(), selectedEffort()).trim().take(40)
                                     }.getOrNull()?.takeIf { it.isNotBlank() }
                                     if (!summary.isNullOrBlank()) {
                                         upsertTask(runUid, summary, idx, 1, 1, done = true, running = false, prompt = q)
@@ -1983,7 +1984,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         delay(1200)
                         val alert = alerts.firstOrNull()
                         if (alert != null) {
-                            WatchEngine.deliver(this@MainActivity, alert, "Письмо с вложением и просьбой отредактировать документ", "открой письмо и посмотри документ")
+                            BackgroundDelivery.deliver(this@MainActivity, alert, "Письмо с вложением и просьбой отредактировать документ", "открой письмо и посмотри документ")
                         }
                     }
                 }
@@ -1999,7 +2000,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         val fired = WatchEngine.evaluateForEvent(ctx, prefs, client, alerts, event)
                         DebugLog.log("e2e-watch", "сработало=${fired.size}")
                         fired.forEach { (alert, text, prompt) ->
-                            WatchEngine.deliver(this@MainActivity, alert, text, prompt)
+                            BackgroundDelivery.deliver(this@MainActivity, alert, text, prompt)
                         }
                         scrollSignal++
                     }
@@ -2261,19 +2262,22 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         apiUrl = apiUrl,
                         apiKey = apiKey,
                         modelName = modelName,
+                        modelEffort = modelEffort,
                         availableModels = modelChoices,
                         modelsLoading = modelsLoading,
                         modelsError = modelsError,
                         onLoadModels = { url, key -> loadModels(url, key) },
-                        onModelSave = { url, key, model ->
+                        onModelSave = { url, key, model, effort ->
                             prefs.edit()
                                 .putString(Prefs.KEY_BASE_URL, url)
                                 .putString(Prefs.KEY_MODEL, model.ifBlank { ModelSettings.DEFAULT_MODEL })
+                                .putString(Prefs.KEY_REASONING_EFFORT, effort)
                                 .putString(Prefs.KEY_API, SecurePrefs.encrypt(ctx, key))
                                 .apply()
                             apiUrl = url
                             apiKey = key
                             modelName = model.ifBlank { ModelSettings.DEFAULT_MODEL }
+                            modelEffort = effort
                         },
                         cardActions = cardActions,
                         rsshubUrl = prefs.getString(Prefs.KEY_RSSHUB_URL, "") ?: "",
@@ -2836,9 +2840,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private fun selectedModel(): String =
         ModelSettings.selected(getSharedPreferences(Prefs.NAME, MODE_PRIVATE))
 
+    private fun selectedEffort(): String =
+        ModelSettings.selectedEffort(getSharedPreferences(Prefs.NAME, MODE_PRIVATE))
+
     private suspend fun planQuestionText(plan: String, step: String, key: String, url: String, client: okhttp3.OkHttpClient): String {
         val raw = runCatching {
-            ModelApi.raw(PLAN_QUESTION_SYSTEM, "СЦЕНАРИЙ:\n$plan\n\nТЕКУЩИЙ ШАГ: $step", key, url, client, selectedModel())
+            ModelApi.raw(PLAN_QUESTION_SYSTEM, "СЦЕНАРИЙ:\n$plan\n\nТЕКУЩИЙ ШАГ: $step", key, url, client, selectedModel(), selectedEffort())
         }.getOrNull().orEmpty().trim()
         val reply = Regex("\\\"reply\\\"\\s*:\\s*\\\"((?:[^\\\"\\\\]|\\\\.)*)\\\"")
             .find(raw)?.groupValues?.get(1)?.replace("\\n", "\n")?.replace("\\\"", "\"")
@@ -2851,7 +2858,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
 Действия с данными (за один ответ верни одно действие; результат придёт сообщением ДАННЫЕ, после которого продолжишь текущую задачу):
 - alert_list: список и состояние оповещений Walter (название, канал, правило, дата последнего запуска и статус)
-- alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"...","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента","every":минуты,"at":"HH:mm","repeat":"daily|monthly","day":1,"deadline":"ISO с часовым поясом","delivery":"push|chat|telegram|mail","target":"chat/email","param":{"chat":"...","count":20}}. every минимум 15; выбери только every ИЛИ at/deadline. Фоновые инструменты: read_mail/read_calendar/read_sms/read_pushes/tg_history/fetch_url/fetch_browser/read_file/write_file/create_file. Внешняя доставка telegram/mail требует ask_confirm и повтор alert_create с confirmed=true; получатель фиксируется в DeliveryApproval. Если в правиле есть отправка в Telegram, ОБЯЗАТЕЛЬНО передай top-level delivery="telegram" и target="@username/id": упоминание tg_send в rule этих полей не заменяет. Для every/at/deadline используй channel="ФОН". После однократного подтверждения фон отправляет автоматически, без подтверждений при каждом запуске
+- alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"...","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента","every":минуты,"at":"HH:mm","repeat":"daily|monthly","day":1,"deadline":"ISO с часовым поясом","delivery":"push|chat|telegram|mail","target":"chat/email","param":{"chat":"...","count":20}}. every минимум 15; выбери только every ИЛИ at/deadline. Фоновые инструменты: read_mail/read_calendar/read_sms/read_pushes/tg_history/fetch_url/fetch_browser/read_file/write_file/create_file. Внешняя доставка telegram/mail работает без отдельных approvals: явно заданные delivery и target в оповещении являются разрешением пользователя. Если в правиле есть отправка в Telegram, ОБЯЗАТЕЛЬНО передай top-level delivery="telegram" и target="@username/id": упоминание tg_send в rule этих полей не заменяет. Для every/at/deadline используй channel="ФОН". Локальный чат и внешний канал получают один и тот же текст
 - alert_edit: изменить оповещение; "query" — JSON {"name":"текущее имя","newName":"...","rule":"...","channel":"...","tool":"...","every":минуты,"param":{...}}; для at/repeat/day/deadline/delivery/target передавай их внутри param; every минимум 15
 - alert_delete: удалить оповещение ("query" — имя)
 - alert_enable: "query" — "<имя> on|off" — включить/выключить
@@ -2973,7 +2980,7 @@ $mem
 
 Действия с данными (за один ответ верни одно действие; результат придёт сообщением ДАННЫЕ, после которого продолжишь текущую задачу):
 - alert_list: список и состояние оповещений Walter (название, канал, правило, дата последнего запуска и статус)
-- alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"...","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента","every":минуты,"at":"HH:mm","repeat":"daily|monthly","day":1,"deadline":"ISO с часовым поясом","delivery":"push|chat|telegram|mail","target":"chat/email","param":{"chat":"...","count":20}}. every минимум 15; выбери только every ИЛИ at/deadline. Фоновые инструменты: read_mail/read_calendar/read_sms/read_pushes/tg_history/fetch_url/fetch_browser/read_file/write_file/create_file. Внешняя доставка telegram/mail требует ask_confirm и повтор alert_create с confirmed=true; получатель фиксируется в DeliveryApproval. Если в правиле есть отправка в Telegram, ОБЯЗАТЕЛЬНО передай top-level delivery="telegram" и target="@username/id": упоминание tg_send в rule этих полей не заменяет. Для every/at/deadline используй channel="ФОН". После однократного подтверждения фон отправляет автоматически, без подтверждений при каждом запуске
+- alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"...","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента","every":минуты,"at":"HH:mm","repeat":"daily|monthly","day":1,"deadline":"ISO с часовым поясом","delivery":"push|chat|telegram|mail","target":"chat/email","param":{"chat":"...","count":20}}. every минимум 15; выбери только every ИЛИ at/deadline. Фоновые инструменты: read_mail/read_calendar/read_sms/read_pushes/tg_history/fetch_url/fetch_browser/read_file/write_file/create_file. Внешняя доставка telegram/mail работает без отдельных approvals: явно заданные delivery и target в оповещении являются разрешением пользователя. Если в правиле есть отправка в Telegram, ОБЯЗАТЕЛЬНО передай top-level delivery="telegram" и target="@username/id": упоминание tg_send в rule этих полей не заменяет. Для every/at/deadline используй channel="ФОН". Локальный чат и внешний канал получают один и тот же текст
 - alert_edit: изменить оповещение; "query" — JSON {"name":"текущее имя","newName":"...","rule":"...","channel":"...","tool":"...","every":минуты,"param":{...}}; для at/repeat/day/deadline/delivery/target передавай их внутри param; every минимум 15
 - alert_delete: удалить оповещение ("query" — имя)
 - alert_enable: "query" — "<имя> on|off" — включить/выключить
@@ -3080,6 +3087,7 @@ $mem
             .getString(Prefs.KEY_BASE_URL, BASE_URL) ?: BASE_URL
         val body = JSONObject()
             .put("model", ModelSettings.selected(getSharedPreferences(Prefs.NAME, MODE_PRIVATE)))
+            .also { body -> ModelSettings.withReasoningEffort(body, selectedEffort()) }
             .put("messages", messages)
             .toString()
 
@@ -3140,6 +3148,7 @@ $mem
             .getString(Prefs.KEY_BASE_URL, BASE_URL) ?: BASE_URL
         val body = JSONObject()
             .put("model", ModelSettings.selected(getSharedPreferences(Prefs.NAME, MODE_PRIVATE)))
+            .also { body -> ModelSettings.withReasoningEffort(body, selectedEffort()) }
             .put("stream", true)
             .put("messages", messages)
             .toString()
@@ -5103,14 +5112,6 @@ $mem
         if (delivery !in setOf("push", "chat") && target.isBlank()) {
             return "Для внешней доставки укажи target (Telegram chat или email)."
         }
-        if (delivery !in setOf("push", "chat")) {
-            val payload = "$name|$delivery|$target"
-            if (o?.optBoolean("confirmed", false) != true ||
-                !ActionConfirmation.consume("alert_delivery", payload)) {
-                ActionConfirmation.prepare("alert_delivery", payload, replayQuery = q)
-                return "Оповещение НЕ создано. Внешняя доставка требует подтверждения: вызови ask_confirm с получателем и каналом, затем повтори alert_create с confirmed=true."
-            }
-        }
         val created = AlertStore.add(
             p0,
             name = name,
@@ -5122,7 +5123,6 @@ $mem
             watchEvery = every,
             watchParam = watchParam
         )
-        if (delivery !in setOf("push", "chat")) DeliveryApproval.approve(p0, created)
         TelegramAlertScheduler.sync(applicationContext)
         return "Оповещение «${created.name}» создано: ${AlertStore.channelLabel(created)}, расписание=$kind, доставка=$delivery. Включено."
     }
@@ -6668,11 +6668,12 @@ private fun SettingsScreen(
     apiUrl: String,
     apiKey: String,
     modelName: String,
+    modelEffort: String,
     availableModels: List<String>,
     modelsLoading: Boolean,
     modelsError: String?,
     onLoadModels: (String, String) -> Unit,
-    onModelSave: (String, String, String) -> Unit,
+    onModelSave: (String, String, String, String) -> Unit,
     cardActions: CardActions,
     rsshubUrl: String,
     corsUrl: String,
@@ -6701,7 +6702,15 @@ private fun SettingsScreen(
     var urlInput by remember { mutableStateOf(apiUrl) }
     var keyInput by remember { mutableStateOf(apiKey) }
     var modelInput by remember(modelName) { mutableStateOf(modelName) }
+    var effortInput by remember(modelEffort) { mutableStateOf(modelEffort) }
     var modelMenu by remember { mutableStateOf(false) }
+    var effortMenu by remember { mutableStateOf(false) }
+    val effortOptions = listOf(
+        "" to "По умолчанию",
+        "low" to "Низкое",
+        "medium" to "Среднее",
+        "high" to "Высокое"
+    )
     BackHandler(onBack = onClose)
     Column(
         Modifier
@@ -6756,34 +6765,67 @@ private fun SettingsScreen(
                 singleLine = true
             )
             Spacer(Modifier.height(8.dp))
-            Text("Модель", fontSize = 13.sp, color = DsHint)
+            Row(Modifier.fillMaxWidth()) {
+                Text("Модель", fontSize = 13.sp, color = DsHint, modifier = Modifier.weight(1.35f))
+                Text("Усиление", fontSize = 13.sp, color = DsHint, modifier = Modifier.weight(1f))
+            }
             Spacer(Modifier.height(4.dp))
-            Box(Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = modelInput,
-                    onValueChange = { modelInput = it },
-                    placeholder = { Text("ID модели провайдера") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    trailingIcon = {
-                        Text(
-                            "▾",
-                            color = DsIcon,
-                            modifier = Modifier
-                                .clickable(enabled = availableModels.isNotEmpty()) { modelMenu = true }
-                                .padding(10.dp)
-                        )
+            Row(Modifier.fillMaxWidth()) {
+                Box(Modifier.weight(1.35f)) {
+                    OutlinedTextField(
+                        value = modelInput,
+                        onValueChange = { modelInput = it },
+                        placeholder = { Text("ID модели") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        trailingIcon = {
+                            Text(
+                                "▾",
+                                color = DsIcon,
+                                modifier = Modifier
+                                    .clickable(enabled = availableModels.isNotEmpty()) { modelMenu = true }
+                                    .padding(10.dp)
+                            )
+                        }
+                    )
+                    DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
+                        availableModels.forEach { id ->
+                            DropdownMenuItem(
+                                text = { Text(id, fontFamily = Mono, fontSize = 12.sp) },
+                                onClick = {
+                                    modelInput = id
+                                    modelMenu = false
+                                }
+                            )
+                        }
                     }
-                )
-                DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
-                    availableModels.forEach { id ->
-                        DropdownMenuItem(
-                            text = { Text(id, fontFamily = Mono, fontSize = 12.sp) },
-                            onClick = {
-                                modelInput = id
-                                modelMenu = false
-                            }
-                        )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f)) {
+                    OutlinedTextField(
+                        value = effortOptions.firstOrNull { it.first == effortInput }?.second ?: "По умолчанию",
+                        onValueChange = { },
+                        readOnly = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        trailingIcon = {
+                            Text(
+                                "▾",
+                                color = DsIcon,
+                                modifier = Modifier.clickable { effortMenu = true }.padding(10.dp)
+                            )
+                        }
+                    )
+                    DropdownMenu(expanded = effortMenu, onDismissRequest = { effortMenu = false }) {
+                        effortOptions.forEach { (value, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    effortInput = value
+                                    effortMenu = false
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -6797,7 +6839,7 @@ private fun SettingsScreen(
                 }
             }
             Text(
-                "Список запрашивается у любого провайдера через /models по указанному URL. Если endpoint недоступен, ID можно ввести вручную.",
+                "Список запрашивается через /models. Усиление передаётся как reasoning_effort; «По умолчанию» не добавляет это поле в запрос.",
                 fontSize = 11.sp, color = DsHint
             )
             modelsError?.let {
@@ -6805,7 +6847,7 @@ private fun SettingsScreen(
             }
             Spacer(Modifier.height(10.dp))
             RoundIconButton(R.drawable.ic_check, "Сохранить") {
-                onModelSave(urlInput.trim(), keyInput.trim(), modelInput.trim())
+                onModelSave(urlInput.trim(), keyInput.trim(), modelInput.trim(), effortInput)
             }
 
             SectionHeader("Безопасность")

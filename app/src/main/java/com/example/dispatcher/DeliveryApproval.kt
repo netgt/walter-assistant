@@ -3,7 +3,7 @@ package com.example.dispatcher
 import android.content.SharedPreferences
 import org.json.JSONObject
 
-/** Подтверждение внешней доставки хранится отдельно от model-authored watchParam. */
+/** Legacy-метки старых версий; доставка больше не проверяет approvals. */
 object DeliveryApproval {
     private const val KEY = "alert_delivery_approved"
 

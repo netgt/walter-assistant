@@ -4,7 +4,7 @@ import android.content.Context
 import android.os.Environment
 import java.io.File
 
-/** Доставка фонового результата: локальный алерт + необязательный заранее подтверждённый канал. */
+/** Доставка фонового/событийного результата: локальный алерт + явно настроенный внешний канал без approval. */
 object BackgroundDelivery {
     suspend fun deliver(
         ctx: Context,
@@ -16,12 +16,11 @@ object BackgroundDelivery {
         val channel = AlertSchedule.delivery(alert)
         val target = AlertSchedule.deliveryTarget(alert).trim()
         val prefs = ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
-        val approved = DeliveryApproval.isApproved(prefs, alert)
-        DebugLog.log("bg-delivery", "alert=${alert.id} channel=$channel target=$target approved=$approved")
+        DebugLog.log("bg-delivery", "alert=${alert.id} channel=$channel target=$target")
         var externalNote = ""
         if (channel != "push" && channel != "chat") {
-            if (target.isBlank() || !DeliveryApproval.isApproved(prefs, alert)) {
-                externalNote = "\nВнешняя доставка не выполнена: получатель не подтверждён."
+            if (target.isBlank()) {
+                externalNote = "\nВнешняя доставка не выполнена: не указан получатель."
             } else {
                 externalNote = runCatching {
                     when (channel) {

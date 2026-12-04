@@ -50,4 +50,15 @@ class ModelSettingsTest {
         assertEquals("текст", ModelSettings.contentText(org.json.JSONObject("{\"content\":\"текст\"}")))
         assertEquals("", ModelSettings.contentText(org.json.JSONObject("{}")))
     }
+
+    @Test
+    fun reasoningEffortIsOptionalAndExplicit() {
+        val defaultBody = org.json.JSONObject()
+        ModelSettings.withReasoningEffort(defaultBody, "")
+        org.junit.Assert.assertFalse(defaultBody.has("reasoning_effort"))
+        val highBody = ModelSettings.withReasoningEffort(org.json.JSONObject(), "high")
+        assertEquals("high", highBody.getString("reasoning_effort"))
+        val invalidBody = ModelSettings.withReasoningEffort(org.json.JSONObject(), "ultra")
+        org.junit.Assert.assertFalse(invalidBody.has("reasoning_effort"))
+    }
 }

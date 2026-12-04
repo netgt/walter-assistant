@@ -41,6 +41,7 @@ object BackgroundToolRunner {
         http: OkHttpClient
     ): RunResult {
         val model = ModelSettings.selected(ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE))
+        val reasoningEffort = ModelSettings.selectedEffort(ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE))
         val artifacts = mutableListOf<String>()
         val primaryData = primaryAction(alert)?.let { execute(ctx, it, http) }
         if (primaryData != null && isToolFailure(primaryData)) {
@@ -54,7 +55,7 @@ object BackgroundToolRunner {
                     "PARAM (исходные данные вызовов): ${alert.watchParam.ifBlank { "{}" }}\n" +
                     "ДАННЫЕ ОСНОВНОГО ИНСТРУМЕНТА (уже выполнен, не вызывай повторно без нужды):\n${primaryData ?: "(не требуется)"}"))
         repeat(6) {
-            val reply = ModelApi.rawMessages(msgs, key, baseUrl, http, model)
+            val reply = ModelApi.rawMessages(msgs, key, baseUrl, http, model, reasoningEffort)
             if (WatchEngine.isFireJson(reply)) {
                 val (fire, text) = WatchEngine.parseFire(reply)
                 val expected = requiredArtifacts(alert)

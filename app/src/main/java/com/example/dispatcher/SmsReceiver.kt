@@ -49,7 +49,7 @@ class SmsReceiver : BroadcastReceiver() {
                     DebugLog.log("watch-eval", "SMS от «$sender»: ${body.take(60)}")
                     val fired = WatchEngine.evaluateForEvent(context, prefs, client, alerts, WatchEvent("sms", sender, body, now))
                     DebugLog.log("watch-eval", "сработало оповещений: ${fired.size}")
-                    fired.forEach { (alert, text, prompt) -> WatchEngine.deliver(context, alert, text, prompt) }
+                    fired.forEach { (alert, text, prompt) -> BackgroundDelivery.deliver(context, alert, text, prompt) }
                 }
             } finally {
                 pending.finish()

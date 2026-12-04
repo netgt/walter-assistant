@@ -215,7 +215,7 @@ class WatchService : NotificationListenerService() {
                 DebugLog.log("watch-eval", "пуш из «$appLabel»: текст ${text.take(60)}")
                 val fired = WatchEngine.evaluateForEvent(applicationContext, prefs, client, alerts, WatchEvent("push", appLabel, text, now))
                 DebugLog.log("watch-eval", "сработало оповещений: ${fired.size}")
-                fired.forEach { (alert, text, prompt) -> WatchEngine.deliver(this@WatchService, alert, text, prompt) }
+                fired.forEach { (alert, text, prompt) -> BackgroundDelivery.deliver(this@WatchService, alert, text, prompt) }
             }
         }
         if (suppressSystem && !ongoing) {

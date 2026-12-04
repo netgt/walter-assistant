@@ -21,12 +21,13 @@ object ModelApi {
         key: String,
         baseUrl: String,
         client: OkHttpClient,
-        model: String = ModelSettings.DEFAULT_MODEL
+        model: String = ModelSettings.DEFAULT_MODEL,
+        reasoningEffort: String = ModelSettings.DEFAULT_EFFORT
     ): String {
         val msgs = JSONArray()
             .put(JSONObject().put("role", "system").put("content", system))
             .put(JSONObject().put("role", "user").put("content", user))
-        return rawMessages(msgs, key, baseUrl, client, model)
+        return rawMessages(msgs, key, baseUrl, client, model, reasoningEffort)
     }
 
     /** Многоходовый вызов для фонового tool-loop: история передаётся целиком. */
@@ -35,13 +36,15 @@ object ModelApi {
         key: String,
         baseUrl: String,
         client: OkHttpClient,
-        model: String = ModelSettings.DEFAULT_MODEL
+        model: String = ModelSettings.DEFAULT_MODEL,
+        reasoningEffort: String = ModelSettings.DEFAULT_EFFORT
     ): String {
-        val body = JSONObject()
+        val bodyObject = JSONObject()
             .put("model", model)
             .put("messages", msgs)
             .put("stream", false)
-            .toString()
+        ModelSettings.withReasoningEffort(bodyObject, reasoningEffort)
+        val body = bodyObject.toString()
         val req = Request.Builder()
             .url(baseUrl)
             .header("Authorization", "Bearer $key")
