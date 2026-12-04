@@ -176,6 +176,21 @@ fn restore_scroll(scrolled: &ScrolledWindow, snapshot: ScrollSnapshot) {
     }
 }
 
+fn update_composer_height(entry: &gtk::TextView, scroll: &gtk::Viewport) {
+    let buffer = entry.buffer();
+    let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+    if text.is_empty() {
+        scroll.set_size_request(-1, 32);
+        return;
+    }
+    let width = (entry.width().max(120) - entry.left_margin() - entry.right_margin()).max(80);
+    let layout = entry.create_pango_layout(Some(&text));
+    layout.set_width(width * gtk::pango::SCALE);
+    layout.set_wrap(gtk::pango::WrapMode::WordChar);
+    let (_, logical) = layout.pixel_extents();
+    scroll.set_size_request(-1, (logical.height() + 8).clamp(32, 180));
+}
+
 fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String>, open_terminal: bool) {
     install_css();
     let config = Config::load();
@@ -233,19 +248,28 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     entry.set_wrap_mode(gtk::WrapMode::WordChar);
     entry.set_accepts_tab(false);
     entry.add_css_class("walter-entry");
-    entry.set_top_margin(0);
-    entry.set_bottom_margin(0);
+    entry.set_top_margin(4);
+    entry.set_bottom_margin(4);
     entry.set_left_margin(8);
     entry.set_right_margin(8);
-    let entry_scroll = ScrolledWindow::builder()
-        .child(&entry)
-        .hexpand(true)
-        .propagate_natural_height(true)
-        .min_content_height(24)
-        .max_content_height(180)
-        .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .build();
+    entry.set_size_request(-1, 24);
+    let entry_scroll = gtk::Viewport::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+    entry_scroll.set_child(Some(&entry));
+    entry_scroll.set_hexpand(true);
     entry_scroll.add_css_class("walter-entry-scroll");
+    entry_scroll.set_size_request(-1, 32);
+    let entry_wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    {
+        let viewport = entry_scroll.clone();
+        entry_wheel.connect_scroll(move |_, _, delta_y| {
+            if let Some(adjustment) = viewport.vadjustment() {
+                let max = (adjustment.upper() - adjustment.page_size()).max(0.0);
+                adjustment.set_value((adjustment.value() + delta_y * 40.0).clamp(0.0, max));
+            }
+            glib::Propagation::Stop
+        });
+    }
+    entry_scroll.add_controller(entry_wheel);
     let entry_overlay = gtk::Overlay::new();
     entry_overlay.set_child(Some(&entry_scroll));
     let entry_placeholder = gtk::Label::new(Some("Спроси меня…"));
@@ -257,8 +281,11 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     entry_overlay.add_overlay(&entry_placeholder);
     {
         let placeholder = entry_placeholder.clone();
+        let entry_view = entry.clone();
+        let entry_scroll = entry_scroll.clone();
         entry.buffer().connect_changed(move |buffer| {
             placeholder.set_visible(buffer.char_count() == 0);
+            update_composer_height(&entry_view, &entry_scroll);
         });
     }
     let send_button = Button::new();
@@ -1070,7 +1097,7 @@ fn install_css() {
           background: #ffffff;
           border: 1px solid rgba(0, 0, 0, 0.1);
           border-radius: 28px;
-          padding: 8px;
+          padding: 4px 8px;
           box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
         }
         entry.walter-entry,
@@ -1079,7 +1106,7 @@ fn install_css() {
           border: none;
           box-shadow: none;
           outline: none;
-          min-height: 36px;
+          min-height: 0;
           padding: 0 8px;
           color: #0F1115;
           caret-color: #4176E6;
@@ -1089,6 +1116,7 @@ fn install_css() {
           background: transparent;
           border: none;
           box-shadow: none;
+          min-height: 0;
         }
         .walter-entry-placeholder {
           color: #81858C;
@@ -1098,8 +1126,8 @@ fn install_css() {
           background: #4176E6;
           color: #ffffff;
           border-radius: 999px;
-          min-width: 40px;
-          min-height: 40px;
+          min-width: 32px;
+          min-height: 32px;
           padding: 0;
           font-size: 25px;
           font-weight: 900;
@@ -1110,8 +1138,8 @@ fn install_css() {
           background: #0F1115;
           color: #ffffff;
           border-radius: 999px;
-          min-width: 40px;
-          min-height: 40px;
+          min-width: 32px;
+          min-height: 32px;
           padding: 0;
           font-size: 14px;
         }
