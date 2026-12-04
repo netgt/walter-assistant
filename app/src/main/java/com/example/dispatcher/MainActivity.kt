@@ -2859,7 +2859,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 Действия с данными (за один ответ верни одно действие; результат придёт сообщением ДАННЫЕ, после которого продолжишь текущую задачу):
 - alert_list: список и состояние оповещений Walter (название, канал, правило, дата последнего запуска и статус)
 - alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"...","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента","every":минуты,"at":"HH:mm","repeat":"daily|monthly","day":1,"deadline":"ISO с часовым поясом","delivery":"push|chat|telegram|mail","target":"chat/email","param":{"chat":"...","count":20}}. every минимум 15; выбери только every ИЛИ at/deadline. Фоновые инструменты: read_mail/read_calendar/read_sms/read_pushes/tg_history/fetch_url/fetch_browser/read_file/write_file/create_file. Внешняя доставка telegram/mail работает без отдельных approvals: явно заданные delivery и target в оповещении являются разрешением пользователя. Если в правиле есть отправка в Telegram, ОБЯЗАТЕЛЬНО передай top-level delivery="telegram" и target="@username/id": упоминание tg_send в rule этих полей не заменяет. Для every/at/deadline используй channel="ФОН". Локальный чат и внешний канал получают один и тот же текст
-- alert_edit: изменить оповещение; "query" — JSON {"name":"текущее имя","newName":"...","rule":"...","channel":"...","tool":"...","every":минуты,"param":{...}}; для at/repeat/day/deadline/delivery/target передавай их внутри param; every минимум 15
+- alert_edit: изменить оповещение; "query" — JSON {"name":"текущее имя","newName":"...","rule":"...","channel":"...","tool":"...","every":минуты,"param":{...}}; для at/repeat/day/deadline/delivery/target передавай их внутри param; every минимум 15. Любые новые инструкции пользователя ОБЯЗАТЕЛЬНО сохраняй в полном обновлённом rule: сохрани прежние условия и допиши новые, не ограничивайся служебным param. Доставка и получатель дополнительно автоматически отражаются приложением в тексте watchRule
 - alert_delete: удалить оповещение ("query" — имя)
 - alert_enable: "query" — "<имя> on|off" — включить/выключить
 - read_sms: последние SMS; "query" — необязательный фильтр по отправителю или тексту (сначала применяются пользовательские правила finance_learn, затем анализ трат и сводки делай сам по этим данным)
@@ -2981,7 +2981,7 @@ $mem
 Действия с данными (за один ответ верни одно действие; результат придёт сообщением ДАННЫЕ, после которого продолжишь текущую задачу):
 - alert_list: список и состояние оповещений Walter (название, канал, правило, дата последнего запуска и статус)
 - alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"...","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента","every":минуты,"at":"HH:mm","repeat":"daily|monthly","day":1,"deadline":"ISO с часовым поясом","delivery":"push|chat|telegram|mail","target":"chat/email","param":{"chat":"...","count":20}}. every минимум 15; выбери только every ИЛИ at/deadline. Фоновые инструменты: read_mail/read_calendar/read_sms/read_pushes/tg_history/fetch_url/fetch_browser/read_file/write_file/create_file. Внешняя доставка telegram/mail работает без отдельных approvals: явно заданные delivery и target в оповещении являются разрешением пользователя. Если в правиле есть отправка в Telegram, ОБЯЗАТЕЛЬНО передай top-level delivery="telegram" и target="@username/id": упоминание tg_send в rule этих полей не заменяет. Для every/at/deadline используй channel="ФОН". Локальный чат и внешний канал получают один и тот же текст
-- alert_edit: изменить оповещение; "query" — JSON {"name":"текущее имя","newName":"...","rule":"...","channel":"...","tool":"...","every":минуты,"param":{...}}; для at/repeat/day/deadline/delivery/target передавай их внутри param; every минимум 15
+- alert_edit: изменить оповещение; "query" — JSON {"name":"текущее имя","newName":"...","rule":"...","channel":"...","tool":"...","every":минуты,"param":{...}}; для at/repeat/day/deadline/delivery/target передавай их внутри param; every минимум 15. Любые новые инструкции пользователя ОБЯЗАТЕЛЬНО сохраняй в полном обновлённом rule: сохрани прежние условия и допиши новые, не ограничивайся служебным param. Доставка и получатель дополнительно автоматически отражаются приложением в тексте watchRule
 - alert_delete: удалить оповещение ("query" — имя)
 - alert_enable: "query" — "<имя> on|off" — включить/выключить
 - read_sms: последние SMS; "query" — необязательный фильтр по отправителю или тексту (сначала применяются пользовательские правила finance_learn, затем анализ трат и сводки делай сам по этим данным)
@@ -5112,14 +5112,15 @@ $mem
         if (delivery !in setOf("push", "chat") && target.isBlank()) {
             return "Для внешней доставки укажи target (Telegram chat или email)."
         }
+        val effectiveRule = AlertRuleText.syncDelivery(rule, delivery, target)
         val created = AlertStore.add(
             p0,
             name = name,
             tools = tool,
-            instructions = rule,
+            instructions = effectiveRule,
             watchChannel = channel,
             watchTool = tool,
-            watchRule = rule,
+            watchRule = effectiveRule,
             watchEvery = every,
             watchParam = watchParam
         )
@@ -5156,6 +5157,16 @@ $mem
             }
         }
         if (done.isEmpty()) return "Укажи, что менять (поля newName, rule, channel, tool, every, param)."
+        val updated = AlertStore.load(p0).first { it.id == sk.id }
+        val effectiveRule = AlertRuleText.syncDelivery(
+            updated.watchRule,
+            AlertSchedule.delivery(updated),
+            AlertSchedule.deliveryTarget(updated)
+        )
+        if (effectiveRule != updated.watchRule) {
+            AlertStore.update(p0, sk.id, "watchRule", effectiveRule)
+            AlertStore.update(p0, sk.id, "instructions", effectiveRule)
+        }
         TelegramAlertScheduler.sync(applicationContext)
         return "Оповещение «${sk.name}» обновлено: ${done.joinToString(", ")}."
     }
