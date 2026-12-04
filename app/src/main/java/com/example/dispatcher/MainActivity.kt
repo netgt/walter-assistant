@@ -2851,7 +2851,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
 Действия с данными (за один ответ верни одно действие; результат придёт сообщением ДАННЫЕ, после которого продолжишь текущую задачу):
 - alert_list: список и состояние оповещений Walter (название, канал, правило, дата последнего запуска и статус)
-- alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"...","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента","every":минуты,"at":"HH:mm","repeat":"daily|monthly","day":1,"deadline":"ISO с часовым поясом","delivery":"push|chat|telegram|mail","target":"chat/email","param":{"chat":"...","count":20}}. every минимум 15; выбери только every ИЛИ at/deadline. Фоновые инструменты: read_mail/read_calendar/read_sms/read_pushes/tg_history/fetch_url/fetch_browser/read_file/write_file/create_file. Внешняя доставка telegram/mail требует ask_confirm и повтор alert_create с confirmed=true; получатель фиксируется в DeliveryApproval
+- alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"...","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента","every":минуты,"at":"HH:mm","repeat":"daily|monthly","day":1,"deadline":"ISO с часовым поясом","delivery":"push|chat|telegram|mail","target":"chat/email","param":{"chat":"...","count":20}}. every минимум 15; выбери только every ИЛИ at/deadline. Фоновые инструменты: read_mail/read_calendar/read_sms/read_pushes/tg_history/fetch_url/fetch_browser/read_file/write_file/create_file. Внешняя доставка telegram/mail требует ask_confirm и повтор alert_create с confirmed=true; получатель фиксируется в DeliveryApproval. Если в правиле есть отправка в Telegram, ОБЯЗАТЕЛЬНО передай top-level delivery="telegram" и target="@username/id": упоминание tg_send в rule этих полей не заменяет. Для every/at/deadline используй channel="ФОН". После однократного подтверждения фон отправляет автоматически, без подтверждений при каждом запуске
 - alert_edit: изменить оповещение; "query" — JSON {"name":"текущее имя","newName":"...","rule":"...","channel":"...","tool":"...","every":минуты,"param":{...}}; для at/repeat/day/deadline/delivery/target передавай их внутри param; every минимум 15
 - alert_delete: удалить оповещение ("query" — имя)
 - alert_enable: "query" — "<имя> on|off" — включить/выключить
@@ -2973,7 +2973,7 @@ $mem
 
 Действия с данными (за один ответ верни одно действие; результат придёт сообщением ДАННЫЕ, после которого продолжишь текущую задачу):
 - alert_list: список и состояние оповещений Walter (название, канал, правило, дата последнего запуска и статус)
-- alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"...","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента","every":минуты,"at":"HH:mm","repeat":"daily|monthly","day":1,"deadline":"ISO с часовым поясом","delivery":"push|chat|telegram|mail","target":"chat/email","param":{"chat":"...","count":20}}. every минимум 15; выбери только every ИЛИ at/deadline. Фоновые инструменты: read_mail/read_calendar/read_sms/read_pushes/tg_history/fetch_url/fetch_browser/read_file/write_file/create_file. Внешняя доставка telegram/mail требует ask_confirm и повтор alert_create с confirmed=true; получатель фиксируется в DeliveryApproval
+- alert_create: создать оповещение; "query" — JSON {"name":"...","rule":"...","channel":"ПУШ|СМС|ФОН","tool":"имя инструмента","every":минуты,"at":"HH:mm","repeat":"daily|monthly","day":1,"deadline":"ISO с часовым поясом","delivery":"push|chat|telegram|mail","target":"chat/email","param":{"chat":"...","count":20}}. every минимум 15; выбери только every ИЛИ at/deadline. Фоновые инструменты: read_mail/read_calendar/read_sms/read_pushes/tg_history/fetch_url/fetch_browser/read_file/write_file/create_file. Внешняя доставка telegram/mail требует ask_confirm и повтор alert_create с confirmed=true; получатель фиксируется в DeliveryApproval. Если в правиле есть отправка в Telegram, ОБЯЗАТЕЛЬНО передай top-level delivery="telegram" и target="@username/id": упоминание tg_send в rule этих полей не заменяет. Для every/at/deadline используй channel="ФОН". После однократного подтверждения фон отправляет автоматически, без подтверждений при каждом запуске
 - alert_edit: изменить оповещение; "query" — JSON {"name":"текущее имя","newName":"...","rule":"...","channel":"...","tool":"...","every":минуты,"param":{...}}; для at/repeat/day/deadline/delivery/target передавай их внутри param; every минимум 15
 - alert_delete: удалить оповещение ("query" — имя)
 - alert_enable: "query" — "<имя> on|off" — включить/выключить
@@ -3318,8 +3318,38 @@ $mem
         val collected = mutableListOf<FileRef>()
         val toolsUsed = mutableSetOf<String>()
         val collectedEvents = mutableListOf<EventInfo>()
+        var replayExecuted = false
+        if (biometricConfirmed && !plan) {
+            val replay = ActionConfirmation.takeGrantedReplay()
+            if (replay != null) {
+                val replayQuery = replay.query?.let { raw ->
+                    runCatching { JSONObject(raw).put("confirmed", true).toString() }.getOrDefault(raw)
+                }
+                val replayAction = IntendedAction(
+                    action = replay.action, app = null, title = null, whenStr = null,
+                    address = null, reply = null, query = replayQuery
+                )
+                toolsUsed += replay.action
+                onTool(replay.action)
+                val raw = runCatching {
+                    execData(replayAction, { }, { refs -> collected += refs }, { evs -> collectedEvents += evs })
+                }.getOrElse { e ->
+                    if (e is CancellationException) throw e
+                    "Ошибка исходного действия ${replay.action}: ${e.message ?: e.javaClass.simpleName}"
+                }
+                DebugLog.log("bio-replay", "выполнен исходный ${replay.action}")
+                msgs.put(JSONObject().put("role", "assistant").put("content", JSONObject()
+                    .put("action", replay.action).put("query", replayQuery).toString()))
+                msgs.put(JSONObject().put("role", "user").put("content",
+                    dataPrompt(replay.action, raw.take(24000))))
+                replayExecuted = true
+            }
+        }
         try {
-            return runLoopInternal(msgs, q, key, "Думаю", onStatus, onDelta, collected, toolsUsed, collectedEvents, onTool, biometricConfirmed)
+            return runLoopInternal(
+                msgs, q, key, "Думаю", onStatus, onDelta, collected, toolsUsed,
+                collectedEvents, onTool, biometricConfirmed && !replayExecuted
+            )
         } finally {
             onFiles(collected.distinctBy { it.path })
             onTools(toolsUsed.toSet())
@@ -3715,7 +3745,7 @@ $mem
                     val allowed = !watchMode && confirmed &&
                         ActionConfirmation.consume("open_capability", result.uri)
                     if (!allowed) {
-                        if (!watchMode) ActionConfirmation.prepare("open_capability", result.uri)
+                        if (!watchMode) ActionConfirmation.prepare("open_capability", result.uri, replayQuery = query)
                         return "Действие НЕ выполнено: ${result.id} требует подтверждения. Вызови ask_confirm с приложением и параметрами, затем повтори open_capability с confirmed=true."
                     }
                 }
@@ -4167,11 +4197,11 @@ $mem
         val confirmed = o.optBoolean("confirmed", false)
         val payload = mailPayload(o)
         if (!confirmed) {
-            ActionConfirmation.prepare("mail_send", payload)
+            ActionConfirmation.prepare("mail_send", payload, replayQuery = o.toString())
             return "Письмо НЕ отправлено. Сначала вызови ask_confirm с темой, получателем и вложениями. После подтверждения пользователя повтори mail_send с confirmed=true."
         }
         if (!ActionConfirmation.consume("mail_send", payload)) {
-            ActionConfirmation.prepare("mail_send", payload)
+            ActionConfirmation.prepare("mail_send", payload, replayQuery = o.toString())
             return "Письмо НЕ отправлено: подтверждение отсутствует, уже использовано или содержимое изменилось. Вызови ask_confirm заново."
         }
         val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
@@ -4225,11 +4255,11 @@ $mem
         if (watchMode) return false
         val payload = telegramPayload(action, o)
         if (!o.optBoolean("confirmed", false)) {
-            ActionConfirmation.prepare(action, payload)
+            ActionConfirmation.prepare(action, payload, replayQuery = o.toString())
             return false
         }
         if (!ActionConfirmation.consume(action, payload)) {
-            ActionConfirmation.prepare(action, payload)
+            ActionConfirmation.prepare(action, payload, replayQuery = o.toString())
             return false
         }
         return true
@@ -5050,8 +5080,9 @@ $mem
         val everyRaw = o?.optInt("every", 0) ?: 0
         val every = if (everyRaw in 1..14) 15 else everyRaw
         val watchParam = buildWatchParam(o ?: JSONObject())
-        val channel = AlertStore.normalizeChannel(o?.optString("channel", "push") ?: "push")
+        val requestedChannel = AlertStore.normalizeChannel(o?.optString("channel", "push") ?: "push")
         val tool = o?.optString("tool", "").orEmpty()
+        val channel = AlertSchedule.creationChannel(requestedChannel, tool, every, AlertSchedule.params(AlertDef(0, name = "", watchParam = watchParam)))
         val probe = AlertDef(0, name, tool, rule, channel, tool, rule, every, watchParam)
         val kind = AlertSchedule.kind(probe)
         if (every > 0 && kind != "interval") return "Выбери только один тип расписания: every ИЛИ at/deadline."
@@ -5066,6 +5097,9 @@ $mem
         }
         val delivery = AlertSchedule.delivery(probe)
         val target = AlertSchedule.deliveryTarget(probe).trim()
+        if (AlertSchedule.telegramDeliveryRequested(rule) && delivery != "telegram") {
+            return "Оповещение НЕ создано: в правиле указана отправка в Telegram, но не заданы delivery=telegram и target. Повтори alert_create с delivery=\"telegram\", target=\"@username или id\", затем выполни одно подтверждение внешней доставки."
+        }
         if (delivery !in setOf("push", "chat") && target.isBlank()) {
             return "Для внешней доставки укажи target (Telegram chat или email)."
         }
@@ -5073,7 +5107,7 @@ $mem
             val payload = "$name|$delivery|$target"
             if (o?.optBoolean("confirmed", false) != true ||
                 !ActionConfirmation.consume("alert_delivery", payload)) {
-                ActionConfirmation.prepare("alert_delivery", payload)
+                ActionConfirmation.prepare("alert_delivery", payload, replayQuery = q)
                 return "Оповещение НЕ создано. Внешняя доставка требует подтверждения: вызови ask_confirm с получателем и каналом, затем повтори alert_create с confirmed=true."
             }
         }

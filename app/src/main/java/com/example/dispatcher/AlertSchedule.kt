@@ -25,6 +25,21 @@ object AlertSchedule {
     fun delivery(alert: AlertDef): String = params(alert).optString("delivery", "push").ifBlank { "push" }
     fun deliveryTarget(alert: AlertDef): String = params(alert).optString("target")
 
+    /** every/at/deadline + tool — фоновый WorkManager, даже если модель ошибочно написала channel=ПУШ. */
+    fun creationChannel(requested: String, tool: String, every: Int, params: JSONObject): String =
+        if (tool.isNotBlank() && (every > 0 || params.has("at") || params.has("deadline"))) "tool"
+        else requested
+
+    /** Запрет ложного «создано»: Telegram в правиле не заменяет delivery/target. */
+    fun telegramDeliveryRequested(rule: String): Boolean {
+        val normalized = rule.lowercase()
+        if (normalized.contains("tg_send")) return true
+        val channel = Regex("telegram|телеграм").containsMatchIn(normalized)
+        val action = Regex("отправ|пересыл|достав").containsMatchIn(normalized)
+        val negated = Regex("не\\s+(?:отправ|пересыл|достав)").containsMatchIn(normalized)
+        return channel && action && !negated
+    }
+
     fun deadlineMillis(p: JSONObject): Long? {
         if (!p.has("deadline")) return null
         val raw = p.opt("deadline") ?: return null

@@ -61,4 +61,19 @@ class AlertScheduleTest {
         assertEquals("telegram", AlertSchedule.delivery(a))
         assertEquals("me", AlertSchedule.deliveryTarget(a))
     }
+
+    @Test
+    fun scheduledToolAlwaysUsesBackgroundChannel() {
+        assertEquals("tool", AlertSchedule.creationChannel("push", "read_pushes", 15, org.json.JSONObject("{}")))
+        assertEquals("tool", AlertSchedule.creationChannel("push", "read_mail", 0, org.json.JSONObject("{\"at\":\"12:00\"}")))
+        assertEquals("push", AlertSchedule.creationChannel("push", "", 0, org.json.JSONObject("{}")))
+    }
+
+    @Test
+    fun telegramRuleRequiresStructuredDelivery() {
+        assertTrue(AlertSchedule.telegramDeliveryRequested("Отправить текст в Telegram пользователю @user"))
+        assertTrue(AlertSchedule.telegramDeliveryRequested("Переслать через tg_send"))
+        assertFalse(AlertSchedule.telegramDeliveryRequested("Не отправлять ничего в Telegram"))
+        assertFalse(AlertSchedule.telegramDeliveryRequested("Показать баланс только в чате"))
+    }
 }
