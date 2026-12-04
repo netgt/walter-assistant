@@ -1,0 +1,11 @@
+{
+  "name":"loop","version":"1.0.0","protocol":"1","executable":"../tools/walter-tool-messengers",
+  "description":"Loop / Mattermost REST v4",
+  "actions":[
+    {"name":"loop_list","description":"Каналы Loop","usage":"пусто","timeout_secs":60},
+    {"name":"loop_read","description":"Сообщения канала Loop","usage":"query: channel_id|лимит","timeout_secs":60},
+    {"name":"loop_send","description":"Отправить в Loop","usage":"query JSON {channel_id,text}","timeout_secs":60},
+    {"name":"loop_poll","description":"Фоновый опрос Loop","usage":"internal","timeout_secs":120,"hidden":true}
+  ],
+  "background":{"enabled":true,"interval_secs":30,"action":"loop_poll","mode":"poll"}
+}

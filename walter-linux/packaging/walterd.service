@@ -1,0 +1,12 @@
+[Unit]
+Description=Walter personal agent backend
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/walterd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

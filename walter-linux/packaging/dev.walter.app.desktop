@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Walter
+GenericName=AI-ассистент для Linux
+Comment=Чат с моделью, системные инструменты, документы и фоновые задачи
+Exec=walter-linux %F
+Icon=dev.walter.app
+Terminal=false
+Categories=Utility;
+Keywords=AI;assistant;DeepSeek;агент;ассистент;
+StartupNotify=true
+StartupWMClass=dev.walter.app

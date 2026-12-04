@@ -1,0 +1,889 @@
+use std::collections::VecDeque;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent::{Agent, Outcome};
+use crate::history::History;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data")]
+pub enum UiEvent {
+    Status(String),
+    Delta(String),
+    Reasoning(String),
+    Reply { query: String, reply: String },
+    ConversationSwitched { name: String, history: Vec<crate::history::Entry> },
+    Incoming(String),
+    Error(String),
+    OpenUrl(String),
+    Scoped { conversation: String, event: Box<UiEvent> },
+    BusyState { conversation: String, busy: bool },
+    StartupHome { history: Vec<crate::history::Entry>, busy: bool },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data")]
+enum Request {
+    Run { query: String, conversation: Option<String> },
+    LoadConversation { name: String },
+    OpenInitialHome,
+    Cancel { conversation: Option<String> },
+    Subscribe,
+    Ping,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data")]
+enum Response {
+    Event(UiEvent),
+    Pong,
+    Error(String),
+}
+
+pub fn socket_path() -> PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("walter").join("backend.sock")
+}
+
+fn queue_path() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("walter")
+        .join("event-queue.json")
+}
+
+fn read_line(reader: &mut BufReader<UnixStream>) -> Result<Option<String>, String> {
+    let mut line = String::new();
+    let count = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+    if count == 0 {
+        return Ok(None);
+    }
+    if line.len() > 2_000_000 {
+        return Err("backend: слишком большой кадр".to_string());
+    }
+    Ok(Some(line))
+}
+
+fn write_json(stream: &Arc<Mutex<UnixStream>>, value: &impl Serialize) -> Result<(), String> {
+    let mut data = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    data.push(b'\n');
+    let mut guard = stream.lock().unwrap_or_else(|e| e.into_inner());
+    guard.write_all(&data).map_err(|e| e.to_string())
+}
+
+fn send_event(stream: &Arc<Mutex<UnixStream>>, event: UiEvent) -> Result<(), String> {
+    write_json(stream, &Response::Event(event))
+}
+
+#[derive(Default)]
+struct EventQueue {
+    items: VecDeque<UiEvent>,
+}
+
+impl EventQueue {
+    fn load() -> Self {
+        let items = fs::read_to_string(queue_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<UiEvent>>(&raw).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        Self { items }
+    }
+
+    fn save(&self) {
+        let path = queue_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(raw) = serde_json::to_string_pretty(&self.items.iter().collect::<Vec<_>>()) {
+            let tmp = path.with_extension("tmp");
+            if fs::write(&tmp, raw).is_ok() {
+                let _ = fs::rename(tmp, path);
+            }
+        }
+    }
+
+    fn push(&mut self, event: UiEvent) {
+        self.items.push_back(event);
+        self.save();
+    }
+
+    fn drain(&mut self) -> Vec<UiEvent> {
+        let items = self.items.drain(..).collect();
+        self.save();
+        items
+    }
+}
+
+type Clients = Arc<Mutex<Vec<Arc<Mutex<UnixStream>>>>>;
+
+fn canonical_conversation_name(name: &str) -> String {
+    let slug = crate::conversations::ConversationStore::sanitize(name.trim());
+    if slug == "home" { "Home".to_string() } else { slug }
+}
+
+struct ConversationPool {
+    agents: std::collections::HashMap<String, Arc<Mutex<Agent>>>,
+    cancels: std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
+    live_histories: std::collections::HashMap<String, Arc<Mutex<History>>>,
+    active_view: String,
+}
+
+impl ConversationPool {
+    fn new() -> Self {
+        let mut pool = Self {
+            agents: Default::default(),
+            cancels: Default::default(),
+            live_histories: Default::default(),
+            active_view: "Home".to_string(),
+        };
+        let home = pool.create_agent("Home", true);
+        if crate::conversations::ConversationStore::new().load("Home").is_err() {
+            let agent = home.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = crate::conversations::ConversationStore::new().save_with_workspace(
+                "Home",
+                agent.snapshot_for_resume(),
+                agent.history.entries.clone(),
+                &agent.workspace,
+                agent.workspace_explicit,
+            );
+        }
+        pool
+    }
+
+    fn create_agent(&mut self, name: &str, allow_new: bool) -> Arc<Mutex<Agent>> {
+        let canonical = canonical_conversation_name(name);
+        let name = canonical.as_str();
+        if let Some(agent) = self.agents.get(name) {
+            return agent.clone();
+        }
+        let store = crate::conversations::ConversationStore::new();
+        let saved = store.load(name).ok();
+        if saved.is_none() && !allow_new && name != "Home" {
+            // Возвращаем новый контекст только для явного /run или Home;
+            // load_existing отдельно сообщит об отсутствии беседы.
+        }
+        let (history, msgs, workspace, workspace_explicit) = if let Some(conversation) = saved {
+            (History { entries: conversation.history }, Some(conversation.msgs), conversation.workspace, conversation.workspace_explicit)
+        } else if name == "Home" {
+            (History::load(), None, crate::conversations::ConversationStore::default_workspace("Home"), false)
+        } else {
+            (History::default(), None, crate::conversations::ConversationStore::default_workspace(name), false)
+        };
+        let mut agent = Agent::new(history.clone());
+        let live_history = Arc::new(Mutex::new(history));
+        agent.workspace = workspace;
+        agent.workspace_explicit = workspace_explicit;
+        if let Some(msgs) = msgs {
+            agent.restore(msgs);
+        }
+        agent.active_conversation = Some(name.to_string());
+        let cancel = agent.cancel.clone();
+        let agent = Arc::new(Mutex::new(agent));
+        self.cancels.insert(name.to_string(), cancel);
+        self.live_histories.insert(name.to_string(), live_history);
+        self.agents.insert(name.to_string(), agent.clone());
+        agent
+    }
+
+    fn agent(&mut self, name: &str) -> Arc<Mutex<Agent>> {
+        let canonical = canonical_conversation_name(name);
+        self.create_agent(&canonical, true)
+    }
+
+    fn cancel(&self, name: &str) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        self.cancels.get(&canonical_conversation_name(name)).cloned()
+    }
+
+    fn live_history(&mut self, name: &str) -> Arc<Mutex<History>> {
+        let name = canonical_conversation_name(name);
+        self.live_histories
+            .entry(name.clone())
+            .or_insert_with(|| Arc::new(Mutex::new(History::default())))
+            .clone()
+    }
+
+    fn load(&mut self, name: &str) -> Result<(Vec<crate::history::Entry>, bool), String> {
+        let canonical = canonical_conversation_name(name);
+        let name = canonical.as_str();
+        let known_live = self.agents.contains_key(name) || self.live_histories.contains_key(name);
+        if crate::conversations::ConversationStore::new().load(name).is_err() && name != "Home" && !known_live {
+            return Err(format!("беседа «{name}» не найдена"));
+        }
+        let agent = self.agent(name);
+        let (history, busy) = match agent.try_lock() {
+            Ok(guard) => (guard.history.entries.clone(), false),
+            Err(_) => {
+                let live = self.live_history(name);
+                (live.lock().unwrap_or_else(|e| e.into_inner()).entries.clone(), true)
+            }
+        };
+        self.active_view = name.to_string();
+        Ok((history, busy))
+    }
+
+    fn note_creation_in_home(&mut self, created: &str) {
+        let entry = crate::history::Entry {
+            role: "assistant".to_string(),
+            content: format!("Создана беседа «{created}»."),
+            at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
+        };
+        let store = crate::conversations::ConversationStore::new();
+        let home = self.agent("Home");
+        let history = if let Ok(mut guard) = home.try_lock() {
+            guard.history.entries.push(entry.clone());
+            let history = guard.history.entries.clone();
+            let _ = store.save_with_workspace("Home", guard.snapshot_for_resume(), history.clone(), &guard.workspace, guard.workspace_explicit);
+            history
+        } else if let Ok(saved) = store.load("Home") {
+            let mut history = saved.history;
+            history.push(entry);
+            let _ = store.save_with_workspace("Home", saved.msgs, history.clone(), &saved.workspace, saved.workspace_explicit);
+            history
+        } else {
+            vec![entry]
+        };
+        let live = self.live_history("Home");
+        live.lock().unwrap_or_else(|e| e.into_inner()).entries = history;
+    }
+
+    fn complete_creation_in_source(&mut self, source: &str, reply: &str, live: &Arc<Mutex<History>>) {
+        let store = crate::conversations::ConversationStore::new();
+        let Ok(saved) = store.load(source) else { return };
+        let mut history = live.lock().unwrap_or_else(|e| e.into_inner());
+        let query = history.entries.iter().rev()
+            .find(|entry| entry.role == "user")
+            .map(|entry| entry.content.clone())
+            .unwrap_or_default();
+        history.entries.push(crate::history::Entry {
+            role: "assistant".to_string(),
+            content: reply.to_string(),
+            at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
+        });
+        let mut msgs = saved.msgs;
+        msgs.push(serde_json::json!({"role":"user","content":query}));
+        msgs.push(serde_json::json!({"role":"assistant","content":serde_json::to_string(&serde_json::json!({"action":"chat","reply":reply})).unwrap_or_default()}));
+        let _ = store.save_with_workspace(source, msgs, history.entries.clone(), &saved.workspace, saved.workspace_explicit);
+    }
+
+    fn persist_and_rekey(&mut self, requested: &str, agent: &Arc<Mutex<Agent>>) -> String {
+        let canonical = canonical_conversation_name(requested);
+        let requested = canonical.as_str();
+        let (name, snapshot, history, workspace, workspace_explicit) = {
+            let guard = agent.lock().unwrap_or_else(|e| e.into_inner());
+            let name = guard
+                .active_conversation
+                .clone()
+                .map(|name| canonical_conversation_name(&name))
+                .unwrap_or_else(|| requested.to_string());
+            (name, guard.snapshot_for_resume(), guard.history.entries.clone(), guard.workspace.clone(), guard.workspace_explicit)
+        };
+        let _ = crate::conversations::ConversationStore::new().save_with_workspace(&name, snapshot, history.clone(), &workspace, workspace_explicit);
+        let live = self.live_history(&name);
+        live.lock().unwrap_or_else(|e| e.into_inner()).entries = history.clone();
+        if name != requested {
+            self.agents.remove(requested);
+            self.cancels.remove(requested);
+            self.live_histories.remove(requested);
+        }
+        self.agents.insert(name.clone(), agent.clone());
+        if let Some(cancel) = agent.try_lock().ok().map(|guard| guard.cancel.clone()) {
+            self.cancels.insert(name.clone(), cancel);
+        }
+        name
+    }
+}
+
+fn broadcast(clients: &Clients, queue: &Arc<Mutex<EventQueue>>, event: UiEvent) {
+    let mut guard = clients.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_empty() {
+        queue.lock().unwrap_or_else(|e| e.into_inner()).push(event);
+        return;
+    }
+    let mut failed = Vec::new();
+    let mut delivered = 0usize;
+    for (index, client) in guard.iter().enumerate() {
+        if send_event(client, event.clone()).is_err() {
+            failed.push(index);
+        } else {
+            delivered += 1;
+        }
+    }
+    for index in failed.into_iter().rev() {
+        guard.remove(index);
+    }
+    if delivered == 0 {
+        queue.lock().unwrap_or_else(|e| e.into_inner()).push(event);
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ExternalEventData {
+    source: String,
+    text: String,
+}
+
+fn deliver_external_event(
+    clients: &Clients,
+    queue: &Arc<Mutex<EventQueue>>,
+    source: &str,
+    text: String,
+) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let config = crate::config::Config::load();
+    let verdict = crate::filters::LocalEventClassifier::evaluate(&text, source, &config.event_filters);
+    if verdict.hide {
+        crate::filters::append_filter_log(crate::filters::FilterLogEntry {
+            at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
+            source: source.to_string(),
+            text,
+            reason: verdict.label,
+        });
+        return;
+    }
+    crate::background::notify(source, &text);
+    broadcast(clients, queue, UiEvent::Incoming(text));
+}
+
+struct StreamHandle {
+    child: Arc<Mutex<std::process::Child>>,
+}
+
+fn spawn_stream_tool(
+    tool: &crate::external_tools::BackgroundTool,
+    clients: &Clients,
+    queue: &Arc<Mutex<EventQueue>>,
+) -> Option<StreamHandle> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(&tool.executable)
+        .arg("--watch")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let child = Arc::new(Mutex::new(child));
+    let clients = clients.clone();
+    let queue = queue.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if let Ok(event) = serde_json::from_str::<crate::tool_protocol::ToolEvent>(&line) {
+                        deliver_external_event(&clients, &queue, &event.source, event.text);
+                    }
+                }
+            }
+        }
+    });
+    Some(StreamHandle { child })
+}
+
+fn start_external_background(clients: Clients, queue: Arc<Mutex<EventQueue>>) {
+    std::thread::spawn(move || {
+        let mut next_poll: std::collections::HashMap<String, std::time::Instant> = Default::default();
+        let mut streams: std::collections::HashMap<String, StreamHandle> = Default::default();
+        loop {
+            let registry = crate::external_tools::ExternalTools::scan(&crate::tools::core_action_names());
+            if let Ok(registry) = registry {
+                let tools = registry.background_tools();
+                let desired_streams: std::collections::HashSet<String> = tools
+                    .iter()
+                    .filter(|tool| tool.spec.mode == "stream")
+                    .map(|tool| tool.name.clone())
+                    .collect();
+                let stale: Vec<String> = streams
+                    .iter()
+                    .filter(|(name, handle)| {
+                        !desired_streams.contains(*name)
+                            || handle.child.lock().unwrap_or_else(|e| e.into_inner()).try_wait().ok().flatten().is_some()
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                for name in stale {
+                    if let Some(handle) = streams.remove(&name) {
+                        let mut child = handle.child.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                }
+                for tool in tools.iter().filter(|tool| tool.spec.mode == "stream") {
+                    if !streams.contains_key(&tool.name) {
+                        if let Some(handle) = spawn_stream_tool(tool, &clients, &queue) {
+                            streams.insert(tool.name.clone(), handle);
+                        }
+                    }
+                }
+                for tool in tools.iter().filter(|tool| tool.spec.mode != "stream") {
+                    let due = next_poll.get(&tool.name).map(|at| *at <= std::time::Instant::now()).unwrap_or(true);
+                    if !due {
+                        continue;
+                    }
+                    next_poll.insert(
+                        tool.name.clone(),
+                        std::time::Instant::now() + Duration::from_secs(tool.spec.interval_secs.max(5)),
+                    );
+                    if let Some(Ok(raw)) = registry.execute(&tool.spec.action, serde_json::json!({})) {
+                        if let Ok(events) = serde_json::from_str::<Vec<ExternalEventData>>(&raw) {
+                            for event in events {
+                                deliver_external_event(&clients, &queue, &event.source, event.text);
+                            }
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
+pub fn run_daemon() -> Result<(), String> {
+    let path = socket_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    if path.exists() {
+        if UnixStream::connect(&path).is_ok() {
+            return Err("walterd уже запущен".to_string());
+        }
+        fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+
+    let pool = Arc::new(Mutex::new(ConversationPool::new()));
+    let clients: Clients = Arc::new(Mutex::new(Vec::new()));
+    let queue = Arc::new(Mutex::new(EventQueue::load()));
+
+    let (background_sender, background_receiver) = std::sync::mpsc::channel::<UiEvent>();
+    crate::background::run_worker(background_sender);
+    start_external_background(clients.clone(), queue.clone());
+    {
+        let clients = clients.clone();
+        let queue = queue.clone();
+        std::thread::spawn(move || {
+            while let Ok(event) = background_receiver.recv() {
+                broadcast(&clients, &queue, event);
+            }
+        });
+    }
+
+    for stream in listener.incoming() {
+        let stream = match stream {
+            Ok(stream) => stream,
+            Err(_) => continue,
+        };
+        let pool = pool.clone();
+        let clients = clients.clone();
+        let queue = queue.clone();
+        std::thread::spawn(move || {
+            let _ = handle_client(stream, pool, clients, queue);
+        });
+    }
+    Ok(())
+}
+
+fn handle_client(
+    stream: UnixStream,
+    pool: Arc<Mutex<ConversationPool>>,
+    clients: Clients,
+    queue: Arc<Mutex<EventQueue>>,
+) -> Result<(), String> {
+    let writer = Arc::new(Mutex::new(stream.try_clone().map_err(|e| e.to_string())?));
+    let mut reader = BufReader::new(stream);
+    let Some(line) = read_line(&mut reader)? else { return Ok(()) };
+    let request: Request = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    match request {
+        Request::Ping => write_json(&writer, &Response::Pong),
+        Request::Cancel { conversation } => {
+            let name = conversation.map(|name| canonical_conversation_name(&name)).unwrap_or_else(|| pool.lock().unwrap_or_else(|e| e.into_inner()).active_view.clone());
+            if let Some(cancel) = pool.lock().unwrap_or_else(|e| e.into_inner()).cancel(&name) {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            write_json(&writer, &Response::Pong)
+        }
+        Request::Subscribe => {
+            let queued = queue.lock().unwrap_or_else(|e| e.into_inner()).drain();
+            for event in queued {
+                send_event(&writer, event)?;
+            }
+            clients.lock().unwrap_or_else(|e| e.into_inner()).push(writer.clone());
+            // Удерживаем подписку, пока GUI не закроет сокет.
+            let mut raw = reader.into_inner();
+            let mut byte = [0u8; 1];
+            while raw.read(&mut byte).unwrap_or(0) == 1 {}
+            let mut guard = clients.lock().unwrap_or_else(|e| e.into_inner());
+            guard.retain(|client| !Arc::ptr_eq(client, &writer));
+            Ok(())
+        }
+        Request::Run { query, conversation } => {
+            let name = conversation.map(|name| canonical_conversation_name(&name)).unwrap_or_else(|| pool.lock().unwrap_or_else(|e| e.into_inner()).active_view.clone());
+            run_query_on_daemon(query, name, writer, pool)
+        }
+        Request::LoadConversation { name } => {
+            let name = canonical_conversation_name(&name);
+            let result = pool.lock().unwrap_or_else(|e| e.into_inner()).load(&name);
+            match result {
+                Ok((history, busy)) => {
+                    send_event(&writer, UiEvent::ConversationSwitched { name: name.clone(), history })?;
+                    send_event(&writer, UiEvent::BusyState { conversation: name, busy })?;
+                    write_json(&writer, &Response::Pong)
+                }
+                Err(message) => write_json(&writer, &Response::Error(message)),
+            }
+        }
+        Request::OpenInitialHome => {
+            let result = pool.lock().unwrap_or_else(|e| e.into_inner()).load("Home");
+            match result {
+                Ok((history, busy)) => {
+                    send_event(&writer, UiEvent::StartupHome { history, busy })?;
+                    write_json(&writer, &Response::Pong)
+                }
+                Err(message) => write_json(&writer, &Response::Error(message)),
+            }
+        }
+    }
+}
+
+fn send_scoped(
+    writer: &Arc<Mutex<UnixStream>>,
+    conversation: &str,
+    event: UiEvent,
+) -> Result<(), String> {
+    send_event(writer, UiEvent::Scoped { conversation: conversation.to_string(), event: Box::new(event) })
+}
+
+fn run_query_on_daemon(
+    query: String,
+    conversation: String,
+    writer: Arc<Mutex<UnixStream>>,
+    pool: Arc<Mutex<ConversationPool>>,
+) -> Result<(), String> {
+    let agent = pool.lock().unwrap_or_else(|e| e.into_inner()).agent(&conversation);
+    let live_history = pool.lock().unwrap_or_else(|e| e.into_inner()).live_history(&conversation);
+    let live_run_start = live_history.lock().unwrap_or_else(|e| e.into_inner()).entries.len();
+    live_history.lock().unwrap_or_else(|e| e.into_inner()).entries.push(crate::history::Entry {
+        role: "user".to_string(),
+        content: query.clone(),
+        at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
+    });
+    let config = crate::config::Config::load();
+    if config.api_key.is_empty() {
+        send_scoped(&writer, &conversation, UiEvent::Error("Нет api_key в настройках.".to_string()))?;
+        send_scoped(&writer, &conversation, UiEvent::Status("Готов".to_string()))?;
+        return Ok(());
+    }
+    let forward_ui = Arc::new(AtomicBool::new(true));
+    {
+        let writer = writer.clone();
+        let running = forward_ui.clone();
+        let conversation = conversation.clone();
+        std::thread::spawn(move || {
+            while running.load(Ordering::SeqCst) {
+                for request in crate::ui_event::drain() {
+                    match request {
+                        crate::ui_event::UiRequest::OpenUrl(url) => {
+                            let _ = send_scoped(&writer, &conversation, UiEvent::OpenUrl(url));
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+    }
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let result = runtime.block_on(async {
+        let mut guard = agent.lock().unwrap_or_else(|e| e.into_inner());
+        let status = {
+            let writer = writer.clone();
+            let conversation = conversation.clone();
+            let live_history = live_history.clone();
+            move |text: String| {
+                if text == "step" || text.starts_with("tool:") {
+                    let title = text.strip_prefix("tool:").map(|action| crate::tools::tool_label(action)).unwrap_or("Думаю");
+                    live_history.lock().unwrap_or_else(|e| e.into_inner()).entries.push(crate::history::Entry {
+                        role: "step".to_string(),
+                        content: title.to_string(),
+                        at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
+                    });
+                }
+                let _ = send_scoped(&writer, &conversation, UiEvent::Status(text));
+            }
+        };
+        let delta = {
+            let writer = writer.clone();
+            let conversation = conversation.clone();
+            move |text: String| { let _ = send_scoped(&writer, &conversation, UiEvent::Delta(text)); }
+        };
+        let reasoning = {
+            let writer = writer.clone();
+            let conversation = conversation.clone();
+            let live_history = live_history.clone();
+            move |text: String| {
+                let mut history = live_history.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(last) = history.entries.last_mut().filter(|entry| entry.role == "reasoning") {
+                    last.content.push_str(&text);
+                } else {
+                    history.entries.push(crate::history::Entry {
+                        role: "reasoning".to_string(),
+                        content: text.clone(),
+                        at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
+                    });
+                }
+                drop(history);
+                let _ = send_scoped(&writer, &conversation, UiEvent::Reasoning(text));
+            }
+        };
+        guard.start(&query, &config.api_key, &config.base_url, status, delta, reasoning).await
+    });
+    let creation_only_reply = match &result {
+        Ok(Outcome::Reply(reply)) if agent.lock().unwrap_or_else(|e| e.into_inner()).creation_only_switch => Some(reply.clone()),
+        _ => None,
+    };
+    if let Some(reply) = creation_only_reply {
+        pool.lock().unwrap_or_else(|e| e.into_inner()).complete_creation_in_source(&conversation, &reply, &live_history);
+        {
+            let mut guard = agent.lock().unwrap_or_else(|e| e.into_inner());
+            guard.history.entries.clear();
+            guard.msgs.truncate(1);
+            guard.fresh_history = false;
+            guard.creation_only_switch = false;
+        }
+        let final_name = pool.lock().unwrap_or_else(|e| e.into_inner()).persist_and_rekey(&conversation, &agent);
+        pool.lock().unwrap_or_else(|e| e.into_inner()).active_view = final_name.clone();
+        send_event(&writer, UiEvent::ConversationSwitched { name: final_name.clone(), history: Vec::new() })?;
+        send_event(&writer, UiEvent::BusyState { conversation: final_name.clone(), busy: false })?;
+        send_scoped(&writer, &final_name, UiEvent::Status("Готов".to_string()))?;
+        forward_ui.store(false, Ordering::SeqCst);
+        return Ok(());
+    }
+    if matches!(result, Ok(Outcome::Reply(_)) | Err(_)) {
+        let mut live = live_history.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(Outcome::Reply(reply)) = &result {
+            live.entries.push(crate::history::Entry {
+                role: "assistant".to_string(),
+                content: reply.clone(),
+                at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
+            });
+        }
+        let mut guard = agent.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh_new = guard.fresh_history;
+        guard.fresh_history = false;
+        guard.history.entries = if fresh_new {
+            live.entries[live_run_start.min(live.entries.len())..].to_vec()
+        } else {
+            live.entries.clone()
+        };
+    }
+    let final_name = pool.lock().unwrap_or_else(|e| e.into_inner()).persist_and_rekey(&conversation, &agent);
+    match result {
+        Ok(Outcome::Reply(reply)) => {
+            if final_name != conversation {
+                if conversation == "Home" {
+                    pool.lock().unwrap_or_else(|e| e.into_inner()).note_creation_in_home(&final_name);
+                }
+                pool.lock().unwrap_or_else(|e| e.into_inner()).active_view = final_name.clone();
+                let mut history = agent.lock().unwrap_or_else(|e| e.into_inner()).history.entries.clone();
+                if history.last().is_some_and(|entry| entry.role == "assistant" && entry.content == reply) {
+                    history.pop();
+                }
+                send_event(&writer, UiEvent::ConversationSwitched { name: final_name.clone(), history })?;
+                send_event(&writer, UiEvent::BusyState { conversation: final_name.clone(), busy: false })?;
+            }
+            send_scoped(&writer, &final_name, UiEvent::Reply { query, reply })?;
+        }
+        Ok(Outcome::ConversationSwitched { name, history }) => {
+            pool.lock().unwrap_or_else(|e| e.into_inner()).active_view = name.clone();
+            send_event(&writer, UiEvent::ConversationSwitched { name: name.clone(), history })?;
+            send_event(&writer, UiEvent::BusyState { conversation: name, busy: false })?;
+        }
+        Err(message) => send_scoped(&writer, &final_name, UiEvent::Error(message))?,
+    }
+    send_scoped(&writer, &final_name, UiEvent::Status("Готов".to_string()))?;
+    forward_ui.store(false, Ordering::SeqCst);
+    Ok(())
+}
+
+pub fn ping() -> bool {
+    let Ok(mut stream) = UnixStream::connect(socket_path()) else { return false };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let Ok(mut request) = serde_json::to_vec(&Request::Ping) else { return false };
+    request.push(b'\n');
+    if stream.write_all(&request).is_err() {
+        return false;
+    }
+    let mut reader = BufReader::new(stream);
+    read_line(&mut reader).ok().flatten().is_some()
+}
+
+pub fn ensure_daemon() -> Result<(), String> {
+    if ping() {
+        return Ok(());
+    }
+    let _ = std::process::Command::new("systemctl")
+        .args(["--user", "start", "walterd.service"])
+        .output();
+    for _ in 0..30 {
+        if ping() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err("walterd недоступен: проверь systemctl --user status walterd".to_string())
+}
+
+fn is_ready_event(event: &UiEvent) -> bool {
+    match event {
+        UiEvent::Status(text) => text == "Готов",
+        UiEvent::Scoped { event, .. } => is_ready_event(event),
+        _ => false,
+    }
+}
+
+pub fn run_query(query: String, sender: std::sync::mpsc::Sender<UiEvent>) -> Result<(), String> {
+    run_query_in(String::new(), query, sender)
+}
+
+pub fn run_query_in(
+    conversation: String,
+    query: String,
+    sender: std::sync::mpsc::Sender<UiEvent>,
+) -> Result<(), String> {
+    ensure_daemon()?;
+    let mut stream = UnixStream::connect(socket_path()).map_err(|e| e.to_string())?;
+    let conversation = if conversation.trim().is_empty() { None } else { Some(conversation) };
+    let mut request = serde_json::to_vec(&Request::Run { query, conversation }).map_err(|e| e.to_string())?;
+    request.push(b'\n');
+    stream.write_all(&request).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream);
+    let mut completed = false;
+    while let Some(line) = read_line(&mut reader)? {
+        let response: Response = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        match response {
+            Response::Event(event) => {
+                let done = is_ready_event(&event);
+                let _ = sender.send(event);
+                if done {
+                    completed = true;
+                    break;
+                }
+            }
+            Response::Error(message) => return Err(message),
+            Response::Pong => {}
+        }
+    }
+    if completed {
+        Ok(())
+    } else {
+        Err("walterd закрыл соединение до завершения запроса".to_string())
+    }
+}
+
+pub fn cancel() -> Result<(), String> {
+    cancel_conversation(String::new())
+}
+
+pub fn cancel_conversation(conversation: String) -> Result<(), String> {
+    let mut stream = UnixStream::connect(socket_path()).map_err(|e| e.to_string())?;
+    let conversation = if conversation.trim().is_empty() { None } else { Some(conversation) };
+    let mut request = serde_json::to_vec(&Request::Cancel { conversation }).map_err(|e| e.to_string())?;
+    request.push(b'\n');
+    stream.write_all(&request).map_err(|e| e.to_string())
+}
+
+pub fn load_conversation(
+    name: String,
+    sender: std::sync::mpsc::Sender<UiEvent>,
+) -> Result<(), String> {
+    load_request(Request::LoadConversation { name }, sender)
+}
+
+pub fn open_initial_home(sender: std::sync::mpsc::Sender<UiEvent>) -> Result<(), String> {
+    load_request(Request::OpenInitialHome, sender)
+}
+
+fn load_request(request: Request, sender: std::sync::mpsc::Sender<UiEvent>) -> Result<(), String> {
+    ensure_daemon()?;
+    let mut stream = UnixStream::connect(socket_path()).map_err(|e| e.to_string())?;
+    let mut request = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
+    request.push(b'\n');
+    stream.write_all(&request).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream);
+    while let Some(line) = read_line(&mut reader)? {
+        match serde_json::from_str::<Response>(&line).map_err(|e| e.to_string())? {
+            Response::Event(event) => {
+                let _ = sender.send(event);
+            }
+            Response::Error(message) => return Err(message),
+            Response::Pong => return Ok(()),
+        }
+    }
+    Err("walterd закрыл соединение при переключении беседы".to_string())
+}
+
+pub fn subscribe(sender: std::sync::mpsc::Sender<UiEvent>) {
+    std::thread::spawn(move || loop {
+        if ensure_daemon().is_err() {
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+        let result = subscribe_once(sender.clone());
+        if result.is_err() {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
+fn subscribe_once(sender: std::sync::mpsc::Sender<UiEvent>) -> Result<(), String> {
+    let mut stream = UnixStream::connect(socket_path()).map_err(|e| e.to_string())?;
+    let mut request = serde_json::to_vec(&Request::Subscribe).map_err(|e| e.to_string())?;
+    request.push(b'\n');
+    stream.write_all(&request).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream);
+    while let Some(line) = read_line(&mut reader)? {
+        if let Ok(Response::Event(event)) = serde_json::from_str::<Response>(&line) {
+            let _ = sender.send(event);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_event_detection_handles_scoped_status() {
+        let event = UiEvent::Scoped {
+            conversation: "Home".to_string(),
+            event: Box::new(UiEvent::Status("Готов".to_string())),
+        };
+        assert!(is_ready_event(&event));
+        assert!(!is_ready_event(&UiEvent::Status("Думаю".to_string())));
+    }
+}

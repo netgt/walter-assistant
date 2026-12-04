@@ -1,0 +1,11 @@
+{
+  "name":"mail","version":"1.0.0","protocol":"1","executable":"../tools/walter-tool-mail",
+  "description":"Электронная почта IMAP/SMTP",
+  "actions":[
+    {"name":"mail_list","description":"Последние письма","usage":"query: номер учётки|папка|лимит","timeout_secs":60},
+    {"name":"mail_read","description":"Полное письмо","usage":"query JSON {account,folder,uid}","timeout_secs":60},
+    {"name":"mail_send","description":"Отправить письмо","usage":"query JSON {account,to,subject,body}","timeout_secs":60},
+    {"name":"mail_poll","description":"Фоновый опрос почты","usage":"internal","timeout_secs":120,"hidden":true}
+  ],
+  "background":{"enabled":true,"interval_secs":60,"action":"mail_poll","mode":"poll"}
+}
