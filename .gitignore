@@ -6,6 +6,8 @@ app/build/
 captures/
 *.log
 build*.log
+__pycache__/
+*.pyc
 
 # Локальные пути и секреты (не публикуются)
 local.properties
