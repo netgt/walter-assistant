@@ -1,5 +1,5 @@
 pkgname=('walter-linux' 'walter-linux-tools')
-pkgver=0.21.7
+pkgver=0.21.8
 pkgrel=1
 pkgdesc="Walter — модульный персональный агент для Linux"
 arch=('x86_64')

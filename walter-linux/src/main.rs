@@ -256,6 +256,7 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     let entry_scroll = gtk::Viewport::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
     entry_scroll.set_child(Some(&entry));
     entry_scroll.set_hexpand(true);
+    entry_scroll.set_valign(gtk::Align::Center);
     entry_scroll.add_css_class("walter-entry-scroll");
     entry_scroll.set_size_request(-1, 32);
     let entry_wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
@@ -291,12 +292,12 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     let send_button = Button::new();
     send_button.set_tooltip_text(Some("Отправить"));
     send_button.add_css_class("walter-send");
-    send_button.set_valign(gtk::Align::End);
+    send_button.set_valign(gtk::Align::Center);
     send_button.set_child(Some(&send_arrow_icon()));
     let stop_button = Button::new();
     stop_button.set_tooltip_text(Some("Остановить текущий запуск"));
     stop_button.add_css_class("walter-stop");
-    stop_button.set_valign(gtk::Align::End);
+    stop_button.set_valign(gtk::Align::Center);
     stop_button.set_child(Some(&stop_square_icon()));
     stop_button.set_visible(false);
 
@@ -308,7 +309,7 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     input_row.set_margin_end(16);
     input_row.append(&entry_overlay);
     input_row.append(&send_button);
-    settings_button.set_valign(gtk::Align::End);
+    settings_button.set_valign(gtk::Align::Center);
     input_row.append(&settings_button);
     input_row.append(&stop_button);
 
