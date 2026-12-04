@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.21.7:
+
+- composer переведён со ScrolledWindow с жёстким min-height 58px на компактный Viewport;
+- пустая высота реально уменьшена 58→42px; caret и placeholder выровнены;
+- высота рассчитывается через Pango layout: 32px пустым, auto-grow до 180px;
+- для длинного текста работают wheel scrolling и клавиатурная навигация Viewport;
+- controls 32px и компактный vertical padding сохраняют нижнее выравнивание;
+- 149 тестов, core-only релиз, tools-пакет не менялся.
+
 v0.21.6:
 
 - пустой composer уменьшен на одну строку: min_content_height 40→24;
