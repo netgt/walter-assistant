@@ -4,6 +4,13 @@
 
 ## Статус
 
+v0.21.6:
+
+- пустой composer уменьшен на одну строку: min_content_height 40→24;
+- убраны вертикальные margins TextView, caret и placeholder выровнены;
+- auto-grow, max-height 180px, Enter/Shift+Enter и нижнее выравнивание кнопок сохранены;
+- 149 тестов, core-only релиз, tools-пакет не менялся.
+
 v0.21.5:
 
 - Stop всегда получает `sensitive=true` при новом запуске; ошибка Cancel возвращает BusyState и снова активирует кнопку;

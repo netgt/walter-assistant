@@ -233,15 +233,15 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     entry.set_wrap_mode(gtk::WrapMode::WordChar);
     entry.set_accepts_tab(false);
     entry.add_css_class("walter-entry");
-    entry.set_top_margin(6);
-    entry.set_bottom_margin(6);
+    entry.set_top_margin(0);
+    entry.set_bottom_margin(0);
     entry.set_left_margin(8);
     entry.set_right_margin(8);
     let entry_scroll = ScrolledWindow::builder()
         .child(&entry)
         .hexpand(true)
         .propagate_natural_height(true)
-        .min_content_height(40)
+        .min_content_height(24)
         .max_content_height(180)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .build();
