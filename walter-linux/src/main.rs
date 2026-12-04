@@ -43,7 +43,7 @@ use config::Config;
 use document_panel::DocumentPanel;
 use gtk4 as gtk;
 use gtk::prelude::*;
-use gtk::{glib, Application, ApplicationWindow, Box as GtkBox, Button, Entry, Orientation, ScrolledWindow};
+use gtk::{glib, Application, ApplicationWindow, Box as GtkBox, Button, Orientation, ScrolledWindow};
 use terminal_panel::TerminalPanel;
 
 fn main() -> glib::ExitCode {
@@ -228,20 +228,48 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     let scrolled = ScrolledWindow::builder().child(&chat_box).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
     scrolled.set_overflow(gtk::Overflow::Hidden);
 
-    // --- Композер ---
-    let entry = Entry::new();
-    entry.set_placeholder_text(Some("Спроси меня…"));
-    entry.set_hexpand(true);
+    // --- Композер: многострочный TextView растёт по мере переноса текста ---
+    let entry = gtk::TextView::new();
+    entry.set_wrap_mode(gtk::WrapMode::WordChar);
+    entry.set_accepts_tab(false);
     entry.add_css_class("walter-entry");
+    entry.set_top_margin(6);
+    entry.set_bottom_margin(6);
+    entry.set_left_margin(8);
+    entry.set_right_margin(8);
+    let entry_scroll = ScrolledWindow::builder()
+        .child(&entry)
+        .hexpand(true)
+        .propagate_natural_height(true)
+        .min_content_height(40)
+        .max_content_height(180)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .build();
+    entry_scroll.add_css_class("walter-entry-scroll");
+    let entry_overlay = gtk::Overlay::new();
+    entry_overlay.set_child(Some(&entry_scroll));
+    let entry_placeholder = gtk::Label::new(Some("Спроси меня…"));
+    entry_placeholder.add_css_class("walter-entry-placeholder");
+    entry_placeholder.set_halign(gtk::Align::Start);
+    entry_placeholder.set_valign(gtk::Align::Center);
+    entry_placeholder.set_margin_start(10);
+    entry_placeholder.set_can_target(false);
+    entry_overlay.add_overlay(&entry_placeholder);
+    {
+        let placeholder = entry_placeholder.clone();
+        entry.buffer().connect_changed(move |buffer| {
+            placeholder.set_visible(buffer.char_count() == 0);
+        });
+    }
     let send_button = Button::new();
     send_button.set_tooltip_text(Some("Отправить"));
     send_button.add_css_class("walter-send");
-    send_button.set_valign(gtk::Align::Center);
+    send_button.set_valign(gtk::Align::End);
     send_button.set_child(Some(&send_arrow_icon()));
     let stop_button = Button::new();
     stop_button.set_tooltip_text(Some("Остановить текущий запуск"));
     stop_button.add_css_class("walter-stop");
-    stop_button.set_valign(gtk::Align::Center);
+    stop_button.set_valign(gtk::Align::End);
     stop_button.set_child(Some(&stop_square_icon()));
     stop_button.set_visible(false);
 
@@ -251,8 +279,9 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     input_row.set_margin_bottom(8);
     input_row.set_margin_start(16);
     input_row.set_margin_end(16);
-    input_row.append(&entry);
+    input_row.append(&entry_overlay);
     input_row.append(&send_button);
+    settings_button.set_valign(gtk::Align::End);
     input_row.append(&settings_button);
     input_row.append(&stop_button);
 
@@ -653,6 +682,7 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
             scroll_to_bottom(&scrolled.vadjustment());
             send_button.set_visible(false);
             stop_button.set_visible(true);
+            stop_button.set_sensitive(true);
             run((conversation, text));
         })
     };
@@ -662,22 +692,39 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
         let entry = entry.clone();
         let run_query = run_query.clone();
         Rc::new(move || {
-            let text = entry.text().to_string().trim().to_string();
+            let buffer = entry.buffer();
+            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().to_string();
             if text.is_empty() {
                 return;
             }
-            entry.set_text("");
+            buffer.set_text("");
             run_query(text);
         })
     };
     send_button.connect_clicked(glib::clone!(#[strong] send_clicked, move |_| send_clicked()));
-    entry.connect_activate(glib::clone!(#[strong] send_clicked, move |_| send_clicked()));
+    let entry_keys = gtk::EventControllerKey::new();
+    entry_keys.connect_key_pressed(glib::clone!(#[strong] send_clicked, move |_, key, _, state| {
+        if matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter)
+            && !state.contains(gtk::gdk::ModifierType::SHIFT_MASK)
+        {
+            send_clicked();
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    }));
+    entry.add_controller(entry_keys);
 
     stop_button.connect_clicked({
         let stop_button = stop_button.clone();
         let current_conversation = current_conversation.clone();
+        let sender = sender.clone();
         move |_| {
-            let _ = backend::cancel_conversation(current_conversation.borrow().clone());
+            let conversation = current_conversation.borrow().clone();
+            if let Err(message) = backend::cancel_conversation(conversation.clone()) {
+                let _ = sender.send(UiEvent::Error(format!("Не удалось остановить: {message}")));
+                let _ = sender.send(UiEvent::BusyState { conversation, busy: true });
+            }
             stop_button.set_sensitive(false);
         }
     });
@@ -1026,7 +1073,8 @@ fn install_css() {
           padding: 8px;
           box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
         }
-        entry.walter-entry {
+        entry.walter-entry,
+        textview.walter-entry {
           background: transparent;
           border: none;
           box-shadow: none;
@@ -1035,6 +1083,15 @@ fn install_css() {
           padding: 0 8px;
           color: #0F1115;
           caret-color: #4176E6;
+          font-size: 14px;
+        }
+        .walter-entry-scroll {
+          background: transparent;
+          border: none;
+          box-shadow: none;
+        }
+        .walter-entry-placeholder {
+          color: #81858C;
           font-size: 14px;
         }
         button.walter-send {
