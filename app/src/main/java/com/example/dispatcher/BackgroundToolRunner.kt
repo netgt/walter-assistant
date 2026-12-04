@@ -128,7 +128,7 @@ object BackgroundToolRunner {
         val query = when (alert.watchTool) {
             "read_mail" -> p.optString("count", "10")
             "read_calendar" -> p.optString("range", p.optString("query", "неделя"))
-            "read_sms", "read_pushes" -> p.optString("query")
+            "read_sms", "read_pushes" -> p.optString("query").ifBlank { p.optString("chat") }
             "fetch_url", "fetch_browser" -> p.optString("url", p.optString("query"))
             else -> alert.watchParam
         }

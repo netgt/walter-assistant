@@ -55,4 +55,26 @@ class ActionConfirmationTest {
         ActionConfirmation.confirmPending("", 1004)
         assertTrue(ActionConfirmation.consume("tg_send", "chat|text", 1005))
     }
+
+    @Test
+    fun biometricReplayReturnsOriginalActionOnlyOnce() {
+        ActionConfirmation.prepare(
+            "tg_send", "chat|text", 1000,
+            replayQuery = "{\"chat\":\"@user\",\"text\":\"я на месте\",\"confirmed\":false}"
+        )
+        ActionConfirmation.confirmPending("", 1001)
+        val replay = ActionConfirmation.takeGrantedReplay()
+        org.junit.Assert.assertEquals("tg_send", replay?.action)
+        org.junit.Assert.assertEquals("{\"chat\":\"@user\",\"text\":\"я на месте\",\"confirmed\":false}", replay?.query)
+        org.junit.Assert.assertNull(ActionConfirmation.takeGrantedReplay())
+        assertTrue(ActionConfirmation.consume("tg_send", "chat|text", 1002))
+        assertFalse(ActionConfirmation.consume("tg_send", "chat|text", 1003))
+    }
+
+    @Test
+    fun confirmationBeforeTargetAllowsExactlyOneAction() {
+        ActionConfirmation.confirmPending("", 1000)
+        assertTrue(ActionConfirmation.consume("tg_send", "chat|text", 1001))
+        assertFalse(ActionConfirmation.consume("tg_send", "chat|text", 1002))
+    }
 }

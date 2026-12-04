@@ -47,6 +47,9 @@ object BackgroundAlertScheduler {
             names.optString(id.toString()).takeIf { it.isNotBlank() }?.let { manager.cancelUniqueWork(it) }
             manager.cancelUniqueWork("bg_alert_$id")
             manager.cancelUniqueWork("tg_alert_$id") // миграция старого Telegram-контура
+            names.remove(id.toString())
+            kinds.remove(id.toString())
+            next.remove(id.toString())
         }
         // На всякий случай гасим старые Telegram-работы и у существующих алертов.
         alerts.forEach { manager.cancelUniqueWork("tg_alert_${it.id}") }

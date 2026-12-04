@@ -17,8 +17,13 @@ class BackgroundAlertWorker(
         val id = inputData.getLong("alertId", Long.MIN_VALUE)
         val prefs = applicationContext.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
         val alert = AlertStore.load(prefs).firstOrNull { it.id == id } ?: return Result.success()
+        DebugLog.log("bg-alert", "start alertId=$id channel=${alert.watchChannel} tool=${alert.watchTool}")
         val disabled = WatchEngine.disabledFromJson(prefs.getString(WatchEngine.KEY_DISABLED, null))
-        if (!WatchEngine.isEnabled(id, disabled) || !AlertSchedule.isBackground(alert)) return Result.success()
+        if (!WatchEngine.isEnabled(id, disabled)) return Result.success()
+        if (!AlertSchedule.isBackground(alert)) {
+            DebugLog.log("bg-alert", "alertId=$id пропущен: channel=${alert.watchChannel}, tool=${alert.watchTool}, every=${alert.watchEvery}")
+            return Result.success()
+        }
         val expected = inputData.getLong("expectedRunAt", 0L)
         if (expected > 0) {
             val next = runCatching { JSONObject(prefs.getString("bg_alert_next", "{}")) }.getOrDefault(JSONObject())
@@ -39,7 +44,7 @@ class BackgroundAlertWorker(
             if (alert.watchTool == "tg_history") executeTelegram(alert, prefs, key, baseUrl, http)
             else executeGeneric(alert, prefs, key, baseUrl, http)
         } catch (e: Exception) {
-            DebugLog.log("bg-alert", "alertId=$id: ${e.javaClass.simpleName}")
+            DebugLog.log("bg-alert", "alertId=$id: ${e.javaClass.simpleName}: ${e.message}")
             Result.retry()
         }
         if (outcome is Result.Success) BackgroundAlertScheduler.onFinished(applicationContext, alert)
@@ -67,6 +72,8 @@ class BackgroundAlertWorker(
             WatchEngine.markFired(prefs, alert.id, System.currentTimeMillis())
             BackgroundDelivery.deliver(applicationContext, alert, result.text, result.prompt, result.artifacts)
             DebugLog.log("bg-alert", "fire alertId=${alert.id}")
+        } else {
+            DebugLog.log("bg-alert", "evaluated no fire alertId=${alert.id}")
         }
         return Result.success()
     }

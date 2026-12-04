@@ -16,6 +16,8 @@ object BackgroundDelivery {
         val channel = AlertSchedule.delivery(alert)
         val target = AlertSchedule.deliveryTarget(alert).trim()
         val prefs = ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+        val approved = DeliveryApproval.isApproved(prefs, alert)
+        DebugLog.log("bg-delivery", "alert=${alert.id} channel=$channel target=$target approved=$approved")
         var externalNote = ""
         if (channel != "push" && channel != "chat") {
             if (target.isBlank() || !DeliveryApproval.isApproved(prefs, alert)) {
@@ -41,8 +43,14 @@ object BackgroundDelivery {
                         else -> error("Неизвестный канал $channel")
                     }
                 }.fold(
-                    onSuccess = { "\nВнешняя доставка: $it." },
-                    onFailure = { "\nВнешняя доставка не выполнена: ${it.message ?: it.javaClass.simpleName}" }
+                    onSuccess = {
+                        DebugLog.log("bg-delivery", "alert=${alert.id} внешняя доставка: $it")
+                        "\nВнешняя доставка: $it."
+                    },
+                    onFailure = {
+                        DebugLog.log("bg-delivery", "alert=${alert.id} ошибка: ${it.message ?: it.javaClass.simpleName}")
+                        "\nВнешняя доставка не выполнена: ${it.message ?: it.javaClass.simpleName}"
+                    }
                 )
             }
         }
