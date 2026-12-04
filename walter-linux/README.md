@@ -4,6 +4,14 @@
 
 ## Статус
 
+v0.21.8:
+
+- Viewport composer получил `valign=Center` и не растягивается на высоту ряда;
+- Send/Stop/Settings выровнены тем же вертикальным центром;
+- caret и placeholder используют общий 32px контейнер, уровни текста и кнопок совпадают;
+- пустая высота 42px и auto-grow сохранены;
+- 149 тестов, core-only релиз, tools-пакет не менялся.
+
 v0.21.7:
 
 - composer переведён со ScrolledWindow с жёстким min-height 58px на компактный Viewport;
