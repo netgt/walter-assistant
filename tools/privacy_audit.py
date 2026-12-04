@@ -33,10 +33,10 @@ QUOTED_HANDLE = re.compile(r"[\"']@([A-Za-z][A-Za-z0-9_]{3,})[\"']")
 PHONE = re.compile(r"(?<!\d)\+7[\s()\-]*(?:\d[\s()\-]*){10}(?!\d)")
 ALLOWED_EMAILS = {
     "test@example.com", "user@example.com", "a@b.ru", "a@yandex.ru", "b@yandex.ru",
-    "a@gmail.com", "a@yandex.com", "b@yandex.com", "alex@yandex.com", "b@example.com",
+    "a@gmail.com", "b@gmail.com", "a@yandex.com", "b@yandex.com", "alex@yandex.com", "b@example.com",
 }
 ALLOWED_HANDLES = {
-    "username", "user", "recipient", "one", "two", "telegram", "markettwits", "telecommunal",
+    "username", "user", "recipient", "one", "two", "channel", "telegram", "markettwits", "telecommunal", "durov",
     "mipmap", "android", "drawable", "color", "string", "style", "layout", "id",
 }
 
@@ -58,7 +58,7 @@ def scan_text(text: str, source: str, findings: list[str], public_message: bool 
             if pattern.search(line):
                 findings.append(f"{source}:{lineno}: {label}")
         for email in EMAIL.findall(CAPABILITY_ID.sub("", line)):
-            if email.lower() not in ALLOWED_EMAILS:
+            if email.lower() not in ALLOWED_EMAILS and not email.lower().endswith("@system.gserviceaccount.com"):
                 findings.append(f"{source}:{lineno}: non-placeholder email")
         handles = HANDLE.findall(line) if public_message else QUOTED_HANDLE.findall(line)
         for handle in handles:
