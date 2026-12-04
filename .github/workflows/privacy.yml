@@ -1,0 +1,17 @@
+name: privacy-audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Scan tracked files for secrets and personal contacts
+        run: python3 tools/privacy_audit.py --all
