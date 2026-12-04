@@ -1,0 +1,64 @@
+pkgname=('walter-linux' 'walter-linux-tools')
+pkgver=0.21.4
+pkgrel=1
+pkgdesc="Walter — модульный персональный агент для Linux"
+arch=('x86_64')
+url="https://github.com/netgt/walter-linux"
+license=('MIT')
+makedepends=('rust' 'cargo' 'pkgconf')
+options=(!lto)
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir"
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$startdir/target}"
+  cargo build --release --locked --bins
+}
+
+package_walter-linux() {
+  pkgdesc="Walter — ядро, GTK UI и backend walterd"
+  depends=(
+    'glibc' 'gcc-libs' 'gtk4' 'openssl' 'sqlite' 'libjxl'
+    'vte4' 'webkitgtk-6.0'
+    'tesseract' 'tesseract-data-rus' 'tesseract-data-eng' 'leptonica'
+    'poppler' 'chromium'
+    'gst-plugins-base' 'gst-plugins-good'
+  )
+  optdepends=(
+    'walter-linux-tools: почта, мессенджеры, календарь и облачные диски'
+    'alacritty: внешний терминал'
+    'r7-office: просмотр DOCX/XLSX/PPTX в R7 Office'
+    'gst-plugins-bad: дополнительные видеокодеки'
+    'gst-plugins-ugly: дополнительные видеокодеки'
+  )
+  install=walter-linux.install
+  cd "$startdir"
+  install -Dm755 target/release/walter-linux "$pkgdir/usr/bin/walter-linux"
+  install -Dm755 target/release/walterd "$pkgdir/usr/bin/walterd"
+  install -Dm644 packaging/walterd.service "$pkgdir/usr/lib/systemd/user/walterd.service"
+  install -Dm644 packaging/dev.walter.app.desktop \
+    "$pkgdir/usr/share/applications/dev.walter.app.desktop"
+  install -Dm644 packaging/dev.walter.app.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/dev.walter.app.svg"
+  install -Dm644 packaging/dev.walter.app.png \
+    "$pkgdir/usr/share/icons/hicolor/256x256/apps/dev.walter.app.png"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/walter-linux/README.md"
+  install -Dm644 TESTING.md "$pkgdir/usr/share/doc/walter-linux/TESTING.md"
+  install -Dm644 EXTERNAL-TOOLS.md "$pkgdir/usr/share/doc/walter-linux/EXTERNAL-TOOLS.md"
+  install -Dm644 DSH-IMPORT.md "$pkgdir/usr/share/doc/walter-linux/DSH-IMPORT.md"
+}
+
+package_walter-linux-tools() {
+  pkgdesc="Официальные внешние инструменты Walter: mail, Telegram, Loop, MAX, calendar, disks"
+  depends=('walter-linux' 'openssl' 'sqlite')
+  cd "$startdir"
+  for tool in walter-tool-mail walter-tool-telegram walter-tool-messengers walter-tool-calendar walter-tool-disks; do
+    install -Dm755 "target/release/$tool" "$pkgdir/usr/lib/walter/tools/$tool"
+  done
+  for manifest in packaging/tools.d/*.json; do
+    install -Dm644 "$manifest" "$pkgdir/usr/lib/walter/tools.d/$(basename "$manifest")"
+  done
+  install -Dm644 README.md "$pkgdir/usr/share/doc/walter-linux-tools/README.md"
+  install -Dm644 EXTERNAL-TOOLS.md "$pkgdir/usr/share/doc/walter-linux-tools/EXTERNAL-TOOLS.md"
+}

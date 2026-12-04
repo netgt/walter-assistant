@@ -1,0 +1,11 @@
+{
+  "name":"telegram","version":"1.0.0","protocol":"1","executable":"../tools/walter-tool-telegram",
+  "description":"Telegram MTProto",
+  "actions":[
+    {"name":"tg_list","description":"Диалоги Telegram","usage":"query: лимит","timeout_secs":90},
+    {"name":"tg_read","description":"Сообщения диалога","usage":"query: id или имя|лимит","timeout_secs":90},
+    {"name":"tg_send","description":"Отправить в Telegram","usage":"query JSON {target,text}","timeout_secs":90},
+    {"name":"tg_watch","description":"Фоновый приём Telegram","usage":"internal","timeout_secs":3600,"hidden":true}
+  ],
+  "background":{"enabled":true,"interval_secs":5,"action":"tg_watch","mode":"stream"}
+}

@@ -1,0 +1,9 @@
+{
+  "name":"calendar","version":"1.0.0","protocol":"1","executable":"../tools/walter-tool-calendar",
+  "description":"ICS и CalDAV календарь",
+  "actions":[
+    {"name":"calendar_read","description":"События .ics","usage":"query: путь к .ics или папке","timeout_secs":60},
+    {"name":"calendar_agenda","description":"Ближайшие события","usage":"query: YYYY-MM-DD|YYYY-MM-DD или пусто","timeout_secs":60},
+    {"name":"calendar_sync","description":"Синхронизировать CalDAV","usage":"настройки caldav_*","timeout_secs":60}
+  ]
+}

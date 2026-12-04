@@ -1,0 +1,11 @@
+{
+  "name":"max","version":"1.0.0","protocol":"1","executable":"../tools/walter-tool-messengers",
+  "description":"MAX Bot API",
+  "actions":[
+    {"name":"max_list","description":"Чаты MAX","usage":"пусто","timeout_secs":60},
+    {"name":"max_read","description":"Сообщения чата MAX","usage":"query: chat_id|лимит","timeout_secs":60},
+    {"name":"max_send","description":"Отправить в MAX","usage":"query JSON {chat_id,text}","timeout_secs":60},
+    {"name":"max_poll","description":"Фоновый опрос MAX","usage":"internal","timeout_secs":120,"hidden":true}
+  ],
+  "background":{"enabled":true,"interval_secs":30,"action":"max_poll","mode":"poll"}
+}

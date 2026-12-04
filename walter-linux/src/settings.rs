@@ -1,0 +1,485 @@
+// ComboBoxText (editable-селектор модели) объявлен deprecated в GTK 4.10,
+// но он требуется контрактом формы — поэтому глушим предупреждение для модуля.
+#![allow(deprecated)]
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::config::{Config, FileAssociation};
+use gtk4 as gtk;
+use gtk::prelude::*;
+use gtk::{
+    Application, ApplicationWindow, Box as GtkBox, Button, ComboBoxText, Entry, Label, Orientation,
+    Overlay, ScrolledWindow, WindowHandle,
+};
+
+struct Form {
+    entries: HashMap<&'static str, Entry>,
+    model: ComboBoxText,
+    reasoning_effort: ComboBoxText,
+    associations: Rc<RefCell<Vec<Rc<AssociationRow>>>>,
+}
+
+/// Одна строка ассоциации «расширение → команда».
+struct AssociationRow {
+    container: GtkBox,
+    ext: Entry,
+    command: Entry,
+}
+
+impl AssociationRow {
+    fn new() -> Self {
+        let container = GtkBox::new(Orientation::Horizontal, 6);
+        let ext = Entry::new();
+        ext.set_placeholder_text(Some("docx"));
+        ext.set_width_chars(14);
+        ext.set_hexpand(false);
+        let command = Entry::new();
+        command.set_placeholder_text(Some("r7-office --view=%f"));
+        command.set_hexpand(true);
+        Self { container, ext, command }
+    }
+}
+
+/// Окно настроек: модель, поиск, визуальные инструменты, просмотр файлов.
+/// Интеграции настраиваются через чат — конструктором навыков и config_set.
+pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow {
+    let config = Config::load();
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .transient_for(parent)
+        .modal(true)
+        .title("Настройки — Walter")
+        .default_width(720)
+        .default_height(1180)
+        .build();
+    window.add_css_class("walter-settings");
+
+    let header = gtk::HeaderBar::new();
+    header.add_css_class("walter-header");
+    // Без резерва под несуществующие системные window-кнопки: «Сохранить» прижат к правому краю.
+    header.set_show_title_buttons(false);
+    // Внешние отступы шапки нулевые: положение кнопок задают их собственные margin 6.
+    header.set_margin_top(0);
+    header.set_margin_bottom(0);
+    header.set_margin_start(0);
+    header.set_margin_end(0);
+    let title_widget = Label::new(Some("Настройки — Walter"));
+    title_widget.add_css_class("walter-settings-title");
+    header.set_title_widget(Some(&title_widget));
+
+    let close_button = Button::with_label("✕");
+    close_button.set_tooltip_text(Some("Закрыть"));
+    close_button.add_css_class("walter-close");
+    let save_button = Button::with_label("Сохранить");
+    save_button.add_css_class("walter-save");
+    // Центрируем надпись «Сохранить» внутри кнопки по горизонтали и вертикали:
+    // Label-ребёнок — Center + xalign/yalign 0.5, внутренние отступы обнулены.
+    if let Some(child) = save_button.child() {
+        if let Ok(label) = child.downcast::<Label>() {
+            label.set_halign(gtk::Align::Center);
+            label.set_valign(gtk::Align::Center);
+            label.set_xalign(0.5);
+            label.set_yalign(0.5);
+            label.set_margin_top(0);
+            label.set_margin_bottom(0);
+            label.set_margin_start(0);
+            label.set_margin_end(0);
+        }
+    }
+
+    // Обе кнопки — одного размера по вертикали и с одинаковыми внешними отступами.
+    for button in [&close_button, &save_button] {
+        button.set_valign(gtk::Align::Center);
+        button.set_margin_top(6);
+        button.set_margin_bottom(6);
+        button.set_margin_start(6);
+        button.set_margin_end(6);
+        button.set_size_request(-1, 34);
+    }
+
+    // ✕ слева, «Сохранить» справа.
+    header.pack_start(&close_button);
+    header.pack_end(&save_button);
+    // «Сохранить» прижат к правому краю, без растягивания; правый отступ — те же 6px.
+    save_button.set_halign(gtk::Align::End);
+    save_button.set_hexpand(false);
+    {
+        let window = window.clone();
+        close_button.connect_clicked(move |_| window.close());
+    }
+
+    let content = GtkBox::new(Orientation::Vertical, 8);
+    content.set_margin_top(10);
+    content.set_margin_bottom(14);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+
+    let mut entries = HashMap::new();
+
+    // --- Модель ---
+    let card = section(&content, "Модель");
+    add_entry(&card, &mut entries, "base_url", "API URL", &config.base_url, false);
+    add_entry(&card, &mut entries, "api_key", "Ключ", &config.api_key, true);
+    let model_label = Label::new(Some("Модель"));
+    model_label.set_xalign(0.0);
+    model_label.add_css_class("settings-field-label");
+    card.append(&model_label);
+    let model = build_model_combo(&config.model_name);
+    model.set_hexpand(true);
+    let reasoning_effort = build_effort_combo(&config.reasoning_effort);
+    let model_row = GtkBox::new(Orientation::Horizontal, 8);
+    model_row.append(&model);
+    let effort_label = Label::new(Some("Усиление"));
+    effort_label.add_css_class("settings-field-label");
+    model_row.append(&effort_label);
+    model_row.append(&reasoning_effort);
+    card.append(&model_row);
+
+    // --- Поиск ---
+    let card = section(&content, "Поиск");
+    let yandex = group(&card, "Yandex");
+    add_entry(&yandex, &mut entries, "yandex_url", "URL", &config.yandex_url, false);
+    add_entry(&yandex, &mut entries, "yandex_key", "Ключ", &config.yandex_key, true);
+    let deepseek = group(&card, "DeepSeek");
+    add_entry(
+        &deepseek,
+        &mut entries,
+        "deepseek_search_url",
+        "URL",
+        &config.deepseek_search_url,
+        false,
+    );
+    add_entry(
+        &deepseek,
+        &mut entries,
+        "deepseek_search_key",
+        "Ключ",
+        &config.deepseek_search_key,
+        true,
+    );
+    add_entry(
+        &deepseek,
+        &mut entries,
+        "deepseek_search_max_uses",
+        "Количество поисков на запрос",
+        &config.deepseek_search_max_uses.to_string(),
+        false,
+    );
+
+    // --- Визуальные инструменты ---
+    let card = section(&content, "Визуальные инструменты");
+    add_entry(&card, &mut entries, "browser_executable", "Команда браузера", &config.browser_executable, false);
+    add_entry(
+        &card,
+        &mut entries,
+        "terminal_command",
+        "Команда терминала (пример: alacritty -e /bin/fish)",
+        &config.terminal_command,
+        false,
+    );
+
+    // --- Просмотр файлов ---
+    let card = section(&content, "Просмотр файлов");
+    add_entry(&card, &mut entries, "default_text_editor", "Программа по умолчанию", &config.default_text_editor, false);
+
+    let associations: Rc<RefCell<Vec<Rc<AssociationRow>>>> = Rc::new(RefCell::new(Vec::new()));
+    let list = GtkBox::new(Orientation::Vertical, 6);
+    card.append(&list);
+    for assoc in &config.file_associations {
+        add_association_row(&list, &associations, &assoc.ext, &assoc.command);
+    }
+    let add_button = Button::with_label("Добавить ассоциацию");
+    add_button.set_halign(gtk::Align::Start);
+    card.append(&add_button);
+    {
+        let list = list.clone();
+        let associations = associations.clone();
+        add_button.connect_clicked(move |_| add_association_row(&list, &associations, "", ""));
+    }
+
+    let scrolled = ScrolledWindow::builder().child(&content).vexpand(true).build();
+    scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Always);
+    let save_status = Label::new(None);
+    save_status.set_xalign(0.0);
+    save_status.set_margin_start(16);
+    save_status.set_margin_end(16);
+    save_status.set_margin_bottom(10);
+    save_status.set_wrap(true);
+
+    let root = GtkBox::new(Orientation::Vertical, 0);
+    root.add_css_class("walter-settings-root");
+    root.set_overflow(gtk::Overflow::Visible);
+
+    // Внутренний контейнер обрезает содержимое, не срезая дуги рамки root.
+    let inner = GtkBox::new(Orientation::Vertical, 0);
+    inner.add_css_class("walter-settings-inner");
+    inner.set_overflow(gtk::Overflow::Hidden);
+    root.append(&inner);
+
+    // HeaderBar больше не titlebar окна: оборачиваем его в GtkWindowHandle,
+    // чтобы вся шапка оставалась зоной перетаскивания окна.
+    let handle = gtk::WindowHandle::new();
+    handle.set_child(Some(&header));
+    inner.append(&handle);
+    inner.append(&scrolled);
+    inner.append(&save_status);
+
+    // Содержимое окна и непрозрачный для мыши overlay с полной rounded-рамкой.
+    let overlay = Overlay::new();
+    overlay.add_css_class("walter-settings-frame");
+    overlay.set_child(Some(&root));
+    let border = gtk::DrawingArea::new();
+    border.set_hexpand(true);
+    border.set_vexpand(true);
+    border.set_can_target(false);
+    border.set_can_focus(false);
+    border.set_draw_func(|area, cr, width, height| {
+        if width < 20 || height < 20 {
+            return;
+        }
+        let backdrop = area
+            .style_context()
+            .state()
+            .contains(gtk::StateFlags::BACKDROP);
+        cr.set_source_rgba(0.0, 0.0, 0.0, if backdrop { 0.65 } else { 0.50 });
+        cr.set_line_width(1.5);
+        rounded_rectangle(cr, 2.0, 2.0, width as f64 - 4.0, height as f64 - 4.0, 12.0);
+        let _ = cr.stroke();
+    });
+    overlay.add_overlay(&border);
+    window.set_child(Some(&overlay));
+
+    let form = Form { entries, model, reasoning_effort, associations };
+    let window_for_save = window.clone();
+    save_button.connect_clicked(move |_| {
+        let mut next = Config::load();
+        next.model_name = combo_text(&form.model);
+        next.reasoning_effort = effort_value(&form.reasoning_effort);
+        next.base_url = text(&form, "base_url");
+        next.api_key = text(&form, "api_key");
+        next.yandex_key = text(&form, "yandex_key");
+        next.yandex_url = text(&form, "yandex_url");
+        next.deepseek_search_url = text(&form, "deepseek_search_url");
+        next.deepseek_search_key = text(&form, "deepseek_search_key");
+        // deepseek_search_model не редактируется здесь: модель поиска берётся у модели.
+        next.browser_executable = text(&form, "browser_executable");
+        next.terminal_command = text(&form, "terminal_command");
+        next.default_text_editor = text(&form, "default_text_editor");
+
+        if let Err(message) = (|| -> Result<(), String> {
+            next.deepseek_search_max_uses = text(&form, "deepseek_search_max_uses")
+                .parse::<u32>()
+                .map_err(|_| "Число поисков DeepSeek должно быть целым числом.".to_string())?;
+            next.file_associations = collect_associations(&form)?;
+            Ok(())
+        })() {
+            save_status.remove_css_class("success");
+            save_status.add_css_class("error");
+            save_status.set_text(&message);
+            return;
+        }
+        match next.save() {
+            Ok(()) => {
+                save_status.remove_css_class("error");
+                save_status.add_css_class("success");
+                save_status.set_text("Сохранено. Новые настройки подхватываются при следующем действии/опросе.");
+                window_for_save.close();
+            }
+            Err(e) => {
+                save_status.remove_css_class("success");
+                save_status.add_css_class("error");
+                save_status.set_text(&format!("Не удалось сохранить: {e}"));
+            }
+        }
+    });
+
+    window.present();
+    // Захватываем фокус, чтобы диалог не оставался в backdrop-состоянии (niri).
+    {
+        let window = window.clone();
+        glib::idle_add_local_once(move || {
+            window.present();
+            window.grab_focus();
+        });
+    }
+    window
+}
+
+fn rounded_rectangle(
+    cr: &gtk::cairo::Context,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+) {
+    use std::f64::consts::PI;
+    let r = radius.min(width / 2.0).min(height / 2.0);
+    cr.new_sub_path();
+    cr.arc(x + width - r, y + r, r, -PI / 2.0, 0.0);
+    cr.arc(x + width - r, y + height - r, r, 0.0, PI / 2.0);
+    cr.arc(x + r, y + height - r, r, PI / 2.0, PI);
+    cr.arc(x + r, y + r, r, PI, 3.0 * PI / 2.0);
+    cr.close_path();
+}
+
+fn section(parent: &GtkBox, title: &str) -> GtkBox {
+    let card = GtkBox::new(Orientation::Vertical, 6);
+    card.add_css_class("settings-section");
+    let title_label = Label::new(Some(title));
+    title_label.set_xalign(0.0);
+    title_label.add_css_class("settings-title");
+    card.append(&title_label);
+    parent.append(&card);
+    card
+}
+
+/// Подраздел внутри карточки (например, «Yandex» / «DeepSeek» в поиске).
+fn group(parent: &GtkBox, title: &str) -> GtkBox {
+    let title_label = Label::new(None);
+    title_label.set_markup(&format!("<b>{}</b>", title));
+    title_label.set_xalign(0.0);
+    title_label.set_margin_top(8);
+    parent.append(&title_label);
+    let body = GtkBox::new(Orientation::Vertical, 4);
+    body.set_margin_start(4);
+    body.set_margin_top(4);
+    parent.append(&body);
+    body
+}
+
+fn add_entry(section: &GtkBox, entries: &mut HashMap<&'static str, Entry>, key: &'static str, label: &str, value: &str, secret: bool) {
+    let label_widget = Label::new(Some(label));
+    label_widget.set_xalign(0.0);
+    label_widget.add_css_class("settings-field-label");
+    section.append(&label_widget);
+    let entry = Entry::new();
+    entry.set_text(value);
+    entry.set_hexpand(true);
+    if secret {
+        entry.set_visibility(false);
+        entry.set_input_purpose(gtk::InputPurpose::Password);
+        if value.is_empty() {
+            entry.set_placeholder_text(Some("не задан"));
+        }
+    }
+    section.append(&entry);
+    entries.insert(key, entry);
+}
+
+/// Селектор модели: текущее значение + стандартные модели, но с editable-полем,
+/// чтобы не потерять произвольную модель.
+fn build_model_combo(current: &str) -> ComboBoxText {
+    let combo = ComboBoxText::builder().has_entry(true).build();
+    let standard = ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro", "deepseek-flash"];
+    let current = current.trim();
+    let mut selected = 0u32;
+    for (index, model) in standard.iter().enumerate() {
+        combo.append_text(model);
+        if *model == current {
+            selected = index as u32;
+        }
+    }
+    if !current.is_empty() && !standard.contains(&current) {
+        combo.append_text(current);
+        selected = standard.len() as u32;
+    }
+    // append_text не назначает id, поэтому выбираем по индексу, а не set_active_id.
+    combo.set_active(Some(selected));
+    combo
+}
+
+fn combo_text(combo: &ComboBoxText) -> String {
+    if let Some(child) = combo.child() {
+        if let Ok(entry) = child.downcast::<Entry>() {
+            return entry.text().trim().to_string();
+        }
+    }
+    combo.active_text().map(|t| t.to_string()).unwrap_or_default().trim().to_string()
+}
+
+fn build_effort_combo(current: &str) -> ComboBoxText {
+    let combo = ComboBoxText::new();
+    let values = ["", "low", "medium", "high", "max"];
+    let mut selected = 0u32;
+    for (index, value) in values.iter().enumerate() {
+        combo.append_text(if value.is_empty() { "По умолчанию" } else { value });
+        if *value == current.trim() {
+            selected = index as u32;
+        }
+    }
+    combo.set_active(Some(selected));
+    combo
+}
+
+fn effort_value(combo: &ComboBoxText) -> String {
+    match combo.active().unwrap_or(0) {
+        1 => "low".to_string(),
+        2 => "medium".to_string(),
+        3 => "high".to_string(),
+        4 => "max".to_string(),
+        _ => String::new(),
+    }
+}
+
+fn add_association_row(
+    list: &GtkBox,
+    associations: &Rc<RefCell<Vec<Rc<AssociationRow>>>>,
+    ext: &str,
+    command: &str,
+) {
+    let row = AssociationRow::new();
+    row.ext.set_text(ext);
+    row.command.set_text(command);
+    let row = Rc::new(row);
+
+    let delete = Button::from_icon_name("edit-delete-symbolic");
+    delete.set_tooltip_text(Some("Удалить ассоциацию"));
+    delete.set_has_frame(false);
+    delete.add_css_class("walter-assoc-delete");
+    {
+        let row = row.clone();
+        let list = list.clone();
+        let associations = associations.clone();
+        delete.connect_clicked(move |_| {
+            list.remove(&row.container);
+            if let Ok(mut rows) = associations.try_borrow_mut() {
+                rows.retain(|r| !Rc::ptr_eq(r, &row));
+            }
+        });
+    }
+
+    row.container.append(&row.ext);
+    row.container.append(&row.command);
+    row.container.append(&delete);
+    list.append(&row.container);
+    if let Ok(mut rows) = associations.try_borrow_mut() {
+        rows.push(row);
+    }
+}
+
+fn collect_associations(form: &Form) -> Result<Vec<FileAssociation>, String> {
+    let rows = form.associations.borrow();
+    let mut out = Vec::new();
+    for row in rows.iter() {
+        let ext = row.ext.text().trim().to_string();
+        let command = row.command.text().trim().to_string();
+        match (ext.is_empty(), command.is_empty()) {
+            (true, true) => continue,
+            (false, false) => out.push(FileAssociation { ext, command }),
+            _ => {
+                return Err(
+                    "Ассоциация заполнена частично: укажите и расширение, и команду (или удалите строку)."
+                        .to_string(),
+                )
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn text(form: &Form, key: &str) -> String {
+    form.entries[key].text().trim().to_string()
+}

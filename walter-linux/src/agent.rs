@@ -1,0 +1,627 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::conversations::ConversationStore;
+use crate::deepseek;
+use crate::history::{Entry, History};
+use crate::memory::Memory;
+use crate::schema::{IntendedAction, parse_action};
+use crate::tools::{combined_tools_help, execute_with_workspace};
+
+const MAX_STEPS: usize = 100;
+
+/// Итог шага цикла для UI.
+pub enum Outcome {
+    /// Финальный ответ модели.
+    Reply(String),
+    /// Переключение именованной беседы: UI поднимает историю без дерева чатов.
+    ConversationSwitched { name: String, history: Vec<Entry> },
+}
+
+pub struct Agent {
+    /// История цикла модели (system + прошлые сообщения + tool-данные).
+    pub msgs: Vec<Value>,
+    pub history: History,
+    pub memory: Memory,
+    pub cancel: Arc<AtomicBool>,
+    pub active_conversation: Option<String>,
+    pub workspace: String,
+    pub workspace_explicit: bool,
+    pub fresh_history: bool,
+    pub creation_only_switch: bool,
+}
+
+impl Agent {
+    pub fn new(history: History) -> Self {
+        let memory = Memory::load();
+        let system = build_system_prompt(&memory, &ConversationStore::default_workspace("Home"));
+        Self {
+            msgs: vec![
+                json!({"role": "system", "content": system}),
+            ],
+            history,
+            memory,
+            cancel: Arc::new(AtomicBool::new(false)),
+            active_conversation: None,
+            workspace: ConversationStore::default_workspace("Home"),
+            workspace_explicit: false,
+            fresh_history: false,
+            creation_only_switch: false,
+        }
+    }
+
+    pub fn snapshot_for_resume(&self) -> Vec<Value> {
+        self.msgs.clone()
+    }
+
+    pub fn restore(&mut self, msgs: Vec<Value>) {
+        self.msgs = msgs;
+        self.memory = Memory::load();
+    }
+
+    fn save_active_conversation(&self) {
+        let Some(name) = self.active_conversation.as_ref() else { return };
+        let _ = ConversationStore::new().save_with_workspace(
+            name,
+            self.msgs.clone(),
+            self.history.entries.clone(),
+            &self.workspace,
+            self.workspace_explicit,
+        );
+    }
+
+    fn reset_conversation(&mut self) {
+        let memory = Memory::load();
+        self.msgs = vec![json!({"role": "system", "content": build_system_prompt(&memory, &ConversationStore::default_workspace("Новая беседа"))})];
+        self.history.entries.clear();
+        self.active_conversation = None;
+        self.workspace = ConversationStore::default_workspace("Новая беседа");
+        self.workspace_explicit = false;
+    }
+
+    /// Начало нового запроса пользователя.
+    pub async fn start(
+        &mut self,
+        query: &str,
+        key: &str,
+        base_url: &str,
+        status: impl Fn(String) + Send + Sync + 'static,
+        delta: impl Fn(String) + Send + Sync + 'static,
+        reasoning: impl Fn(String) + Send + Sync + 'static,
+    ) -> Result<Outcome, String> {
+        self.cancel.store(false, Ordering::SeqCst);
+        self.history.push("user", query);
+        self.history.save().map_err(|e| e.to_string())?;
+        self.msgs.push(json!({"role": "user", "content": query}));
+        self.loop_model(key, base_url, Arc::new(status), Arc::new(delta), Arc::new(reasoning)).await
+    }
+
+    async fn loop_model(
+        &mut self,
+        key: &str,
+        base_url: &str,
+        status: Arc<dyn Fn(String) + Send + Sync>,
+        delta: Arc<dyn Fn(String) + Send + Sync>,
+        reasoning: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<Outcome, String> {
+        let mut schema_repairs = 0u8;
+        for _ in 0..MAX_STEPS {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err("Остановлено пользователем.".to_string());
+            }
+            // Системный промпт пересобирается каждый шаг: свежие навыки и память без перезапуска.
+            self.memory = Memory::load();
+            if let Some(first) = self.msgs.first_mut() {
+                first["content"] = json!(build_system_prompt(&self.memory, &self.workspace));
+            }
+            // Граница нового шага: UI сбрасывает накопленный JSON предыдущего хода.
+            status("step".to_string());
+            let delta_clone = delta.clone();
+            let reasoning_clone = reasoning.clone();
+            let config = crate::config::Config::load();
+            let model = config.model_name.clone();
+            let messages = self.msgs.clone();
+            let request = deepseek::stream_chat_with_effort(
+                &messages,
+                key,
+                base_url,
+                &model,
+                &config.reasoning_effort,
+                move |d| delta_clone(d),
+                move |r| reasoning_clone(r),
+            );
+            tokio::pin!(request);
+            let content = loop {
+                tokio::select! {
+                    result = &mut request => break result?,
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                        if self.cancel.load(Ordering::SeqCst) {
+                            return Err("Остановлено пользователем.".to_string());
+                        }
+                    }
+                }
+            };
+            self.msgs.push(json!({"role": "assistant", "content": content}));
+            let Some(action) = parse_action(&content) else {
+                schema_repairs += 1;
+                if schema_repairs > 2 {
+                    return Err("модель несколько раз нарушила JSON-схему; выполненные действия и прочитанные данные сохранены. Можно продолжить запрос.".to_string());
+                }
+                self.msgs.push(json!({"role":"user","content":format!("Ошибка схемы ответа (автоматическое восстановление {schema_repairs}/2). Промежуточные комментарии запрещены. Верни СЕЙЧАС ровно один валидный JSON IntendedAction. Продолжи текущую задачу с последнего результата инструмента; не повторяй уже выполненные действия. Для финального ответа используй {{\"action\":\"chat\",\"reply\":\"...\"}}.")}));
+                status("Исправляю формат ответа модели".to_string());
+                continue;
+            };
+            schema_repairs = 0;
+            match action.action.as_str() {
+                "chat" => {
+                    let reply = action.reply.trim().to_string();
+                    if reply.is_empty() {
+                        self.msgs.push(json!({"role": "user", "content": "reply пустой — верни финальный JSON {\"action\":\"chat\",\"reply\":\"...\"} с текстом"}));
+                        continue;
+                    }
+                    self.history.push("assistant", &reply);
+                    self.history.save().map_err(|e| e.to_string())?;
+                    return Ok(Outcome::Reply(reply));
+                }
+                "conversation_save" => {
+                    let name = action.query.trim();
+                    match ConversationStore::new().save_with_workspace(name, self.msgs.clone(), self.history.entries.clone(), &self.workspace, self.workspace_explicit) {
+                        Ok(saved) => {
+                            self.active_conversation = Some(saved.name.clone());
+                            self.msgs.push(json!({"role": "user", "content": format!("ДАННЫЕ: беседа «{}» сохранена. История и контекст модели включены.", saved.name)}));
+                        }
+                        Err(message) => self.msgs.push(json!({"role": "user", "content": format!("Ошибка conversation_save: {message}")})),
+                    }
+                }
+                "conversation_list" => {
+                    let items: Vec<_> = ConversationStore::new()
+                        .list()
+                        .into_iter()
+                        .filter(|item| item.name != "Home" && item.name != "home")
+                        .collect();
+                    let text = if items.is_empty() {
+                        "Сохранённых бесед нет.".to_string()
+                    } else {
+                        items.iter().map(|item| {
+                            let target = urlencoding::encode(&item.name);
+                            format!("- [{}](walter://conversation/{target}) — обновлена {}", item.name, format_updated_at(&item.updated_at))
+                        }).collect::<Vec<_>>().join("\n")
+                    };
+                    self.msgs.push(json!({"role": "user", "content": format!("ДАННЫЕ (беседы). Верни пользователю список, СОХРАНИВ markdown-ссылки walter://conversation как есть. Нажатие на ссылку переключает беседу без модели:\n{text}")}));
+                }
+                "conversation_load" => {
+                    self.save_active_conversation();
+                    match ConversationStore::new().load(action.query.trim()) {
+                        Ok(conversation) => {
+                            self.msgs = conversation.msgs.clone();
+                            self.history.entries = conversation.history.clone();
+                            self.active_conversation = Some(conversation.name.clone());
+                            self.workspace = conversation.workspace.clone();
+                            self.workspace_explicit = conversation.workspace_explicit;
+                            return Ok(Outcome::ConversationSwitched { name: conversation.name, history: conversation.history });
+                        }
+                        Err(message) => self.msgs.push(json!({"role": "user", "content": format!("Ошибка conversation_load: {message}. Вызови conversation_list.")})),
+                    }
+                }
+                "conversation_home" => {
+                    let latest = self.history.entries.last().map(|entry| entry.content.as_str()).unwrap_or("");
+                    if !home_intent(latest) {
+                        self.msgs.push(json!({"role":"user","content":"Действие conversation_home отклонено: последний запрос пользователя не является выходом в Home. Верни conversation_list/текущую задачу."}));
+                        continue;
+                    }
+                    self.save_active_conversation();
+                    match ConversationStore::new().load("Home") {
+                        Ok(conversation) => {
+                            self.msgs = conversation.msgs.clone();
+                            self.history.entries = conversation.history.clone();
+                            self.active_conversation = Some("Home".to_string());
+                            self.workspace = conversation.workspace.clone();
+                            self.workspace_explicit = conversation.workspace_explicit;
+                            return Ok(Outcome::ConversationSwitched { name: "Home".to_string(), history: conversation.history });
+                        }
+                        Err(message) => self.msgs.push(json!({"role":"user","content":format!("Ошибка conversation_home: {message}")})),
+                    }
+                }
+                "conversation_delete_all" => {
+                    let latest = self.history.entries.last().map(|entry| entry.content.as_str()).unwrap_or("");
+                    if !delete_all_intent(latest) {
+                        self.msgs.push(json!({"role":"user","content":"Действие conversation_delete_all отклонено: последний запрос не является явным удалением всех бесед. Верни conversation_list/текущую задачу."}));
+                        continue;
+                    }
+                    let store = ConversationStore::new();
+                    store.delete_all_except_home()?;
+                    if self.active_conversation.as_deref() == Some("Home") {
+                        // Не переключаем view: текущий вопрос и ответ не должны исчезнуть.
+                        if store.load("Home").is_err() {
+                            store.save("Home", self.msgs.clone(), self.history.entries.clone())?;
+                        }
+                        self.msgs.push(json!({"role":"user","content":"ДАННЫЕ: пользовательские беседы удалены, Home и текущий разговор сохранены."}));
+                        continue;
+                    }
+                    match store.load("Home") {
+                        Ok(conversation) => {
+                            self.msgs = conversation.msgs.clone();
+                            self.history.entries = conversation.history.clone();
+                            self.active_conversation = Some("Home".to_string());
+                            self.workspace = conversation.workspace.clone();
+                            self.workspace_explicit = conversation.workspace_explicit;
+                            return Ok(Outcome::ConversationSwitched { name: "Home".to_string(), history: conversation.history });
+                        }
+                        Err(_) => {
+                            self.reset_conversation();
+                            self.active_conversation = Some("Home".to_string());
+                            self.workspace = ConversationStore::default_workspace("Home");
+                            self.workspace_explicit = false;
+                            let _ = store.save_with_workspace("Home", self.msgs.clone(), self.history.entries.clone(), &self.workspace, false);
+                            return Ok(Outcome::ConversationSwitched { name: "Home".to_string(), history: Vec::new() });
+                        }
+                    }
+                }
+                "conversation_new" => {
+                    let original_request = self.history.entries.last().map(|entry| entry.content.clone()).unwrap_or_default();
+                    let creation_only = creation_request_is_only(&original_request);
+                    let raw = action.query.trim();
+                    let name = if raw.is_empty() {
+                        "Новая беседа".to_string()
+                    } else if let Ok(value) = serde_json::from_str::<Value>(raw) {
+                        value.get("name").and_then(Value::as_str).unwrap_or(raw).trim().to_string()
+                    } else {
+                        raw.to_string()
+                    };
+                    let store = ConversationStore::new();
+                    let spec = serde_json::from_str::<Value>(raw).unwrap_or(json!({}));
+                    if store.load(&name).is_ok() {
+                        self.msgs.push(json!({"role":"user","content":format!("Ошибка conversation_new: беседа «{name}» уже существует. Выбери другое имя или conversation_load.")}));
+                        continue;
+                    }
+                    // Сначала сохраняем текущую беседу, затем создаём независимую новую.
+                    self.save_active_conversation();
+                    self.reset_conversation();
+                    self.fresh_history = true;
+                    self.active_conversation = Some(name.clone());
+                    self.msgs.push(json!({"role":"user","content":original_request.clone()}));
+                    self.history.entries.push(Entry { role: "user".to_string(), content: original_request.clone(), at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string() });
+                    self.workspace = spec.get("workspace").and_then(Value::as_str).map(|path| {
+                        ConversationStore::resolve_workspace(path).unwrap_or_else(|_| ConversationStore::default_workspace(&name))
+                    }).unwrap_or_else(|| ConversationStore::default_workspace(&name));
+                    self.workspace_explicit = spec.get("workspace").and_then(Value::as_str).is_some();
+                    match store.save_with_workspace(&name, self.msgs.clone(), self.history.entries.clone(), &self.workspace, self.workspace_explicit) {
+                        Ok(saved) => {
+                            if creation_only {
+                                self.creation_only_switch = true;
+                                let reply = format!("Беседа «{}» создана и активна. Рабочая папка: `{}`.", saved.name, saved.workspace);
+                                self.msgs.push(json!({"role":"assistant","content":serde_json::to_string(&json!({"action":"chat","reply":reply.clone()})).unwrap_or_default()}));
+                                return Ok(Outcome::Reply(reply));
+                            }
+                            self.msgs.push(json!({"role":"user","content":format!("ДАННЫЕ: беседа «{}» создана и сохранена. Продолжай ИСХОДНЫЙ запрос пользователя уже в ней; если дополнительных действий нет, сразу верни chat. Не исследуй пустую workspace без необходимости.", saved.name)}));
+                        }
+                        Err(message) => self.msgs.push(json!({"role":"user","content":format!("Ошибка conversation_new при сохранении: {message}")})),
+                    }
+                }
+                "conversation_rename" => {
+                    let (old, new) = parse_rename_query(&action.query)?;
+                    if self.active_conversation.as_deref() == Some(ConversationStore::sanitize(&old).as_str()) {
+                        self.save_active_conversation();
+                    }
+                    match ConversationStore::new().rename(&old, &new) {
+                        Ok(conversation) => {
+                            if self.active_conversation.as_deref() == Some(ConversationStore::sanitize(&old).as_str()) {
+                                self.active_conversation = Some(conversation.name.clone());
+                                self.workspace = conversation.workspace.clone();
+                                self.workspace_explicit = conversation.workspace_explicit;
+                            }
+                            self.msgs.push(json!({"role":"user","content":format!("ДАННЫЕ: беседа «{}» переименована в «{}» без создания копии.", old, conversation.name)}));
+                        }
+                        Err(message) => self.msgs.push(json!({"role":"user","content":format!("Ошибка conversation_rename: {message}")})),
+                    }
+                }
+                "conversation_delete" => {
+                    let name = ConversationStore::sanitize(action.query.trim());
+                    match ConversationStore::new().delete(&name) {
+                        Ok(deleted) => {
+                            if self.active_conversation.as_deref() == Some(deleted.as_str()) {
+                                self.active_conversation = None;
+                            }
+                            self.msgs.push(json!({"role":"user","content":format!("ДАННЫЕ: беседа «{deleted}» удалена. Если она была активной, текущий текст остался на экране как несохранённый.")}));
+                        }
+                        Err(message) => self.msgs.push(json!({"role":"user","content":format!("Ошибка conversation_delete: {message}")})),
+                    }
+                }
+                "conversation_workspace" => {
+                    let name = self.active_conversation.clone().unwrap_or_else(|| "Home".to_string());
+                    if action.query.trim().is_empty() {
+                        self.msgs.push(json!({"role":"user","content":format!("ДАННЫЕ (workspace активной беседы): {}\nЯвный путь: {}", self.workspace, self.workspace_explicit)}));
+                    } else {
+                        let raw = action.query.trim();
+                        let path = serde_json::from_str::<Value>(raw).ok()
+                            .and_then(|v| v.get("path").and_then(Value::as_str).map(str::to_string))
+                            .unwrap_or_else(|| raw.to_string());
+                        match ConversationStore::new().set_workspace(&name, &path, true) {
+                            Ok(saved) => {
+                                self.workspace = saved.workspace.clone();
+                                self.workspace_explicit = true;
+                                self.msgs.push(json!({"role":"user","content":format!("ДАННЫЕ: workspace беседы «{name}» установлен в {}. Новые артефакты сохраняются там.", saved.workspace)}));
+                            }
+                            Err(message) => self.msgs.push(json!({"role":"user","content":format!("Ошибка conversation_workspace: {message}")})),
+                        }
+                    }
+                }
+                "dsh_import" => {
+                    let spec: Value = serde_json::from_str(&action.query)
+                        .map_err(|_| "dsh_import: нужен JSON {session,name,workspace,subagents,replace}".to_string())?;
+                    let selector = spec.get("session").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                    let name = spec.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                    if selector.is_empty() || name.is_empty() {
+                        self.msgs.push(json!({"role":"user","content":"Ошибка dsh_import: session и name обязательны."}));
+                        continue;
+                    }
+                    let replace = spec.get("replace").and_then(Value::as_bool).unwrap_or(false);
+                    let store = ConversationStore::new();
+                    if !replace && store.load(&name).is_ok() {
+                        self.msgs.push(json!({"role":"user","content":format!("Ошибка dsh_import: беседа «{name}» уже существует. Выбери другое имя или явно укажи replace:true.")}));
+                        continue;
+                    }
+                    self.save_active_conversation();
+                    status("tool:dsh_import".to_string());
+                    let include_workspace = spec.get("workspace").and_then(Value::as_bool).unwrap_or(true);
+                    let include_subagents = spec.get("subagents").and_then(Value::as_bool).unwrap_or(false);
+                    let system_prompt = build_system_prompt(&self.memory, &self.workspace);
+                    match import_off_runtime(selector, name, include_workspace, include_subagents, system_prompt, self.cancel.clone()) {
+                        Ok(mut imported) => {
+                            imported.history.push(Entry {
+                                role: "assistant".to_string(),
+                                content: format!("Безопасный импорт DSH завершён. Содержимое не выполнялось.\n\n{}", imported.report),
+                                at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
+                            });
+                            self.workspace = imported.workspace.clone().unwrap_or_else(|| ConversationStore::default_workspace(&imported.name));
+                            self.workspace_explicit = imported.workspace.is_some();
+                            match store.save_with_workspace(&imported.name, imported.msgs.clone(), imported.history.clone(), &self.workspace, self.workspace_explicit) {
+                                Ok(saved) => {
+                                    self.msgs = imported.msgs;
+                                    self.history.entries = saved.history.clone();
+                                    self.active_conversation = Some(saved.name.clone());
+                                    let _ = self.history.save();
+                                    return Ok(Outcome::ConversationSwitched { name: saved.name, history: saved.history });
+                                }
+                                Err(message) => self.msgs.push(json!({"role":"user","content":format!("Ошибка сохранения DSH import: {message}")})),
+                            }
+                        }
+                        Err(message) => self.msgs.push(json!({"role":"user","content":format!("Ошибка безопасного DSH import: {message}")})),
+                    }
+                }
+                other => {
+                    status(format!("tool:{other}"));
+                    match execute_off_runtime(&action, self.cancel.clone(), &self.workspace) {
+                        Ok(data) => {
+                            self.msgs.push(json!({"role": "user", "content": format!("ДАННЫЕ (результат инструмента {other}):\n{data}")}));
+                        }
+                        Err(message) => {
+                            self.msgs.push(json!({"role": "user", "content": format!("Ошибка инструмента {other}: {message}")}));
+                        }
+                    }
+                }
+            }
+        }
+        Err(format!("Превышено {MAX_STEPS} шагов — задача не завершена."))
+    }
+}
+
+/// Синхронные инструменты содержат собственные runtime: их нельзя вызывать на async-worker.
+/// Отдельный обычный thread убирает вложенный block_on и оставляет UI свободным.
+fn execute_off_runtime(action: &IntendedAction, cancel: Arc<AtomicBool>, workspace: &str) -> Result<String, String> {
+    let action = action.clone();
+    let workspace = workspace.to_string();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute_with_workspace(&action, &workspace)))
+            .unwrap_or_else(|_| Err("Внутренняя ошибка инструмента (panic перехвачен).".to_string()));
+        let _ = sender.send(result);
+    });
+    wait_with_cancel(receiver, cancel)
+}
+
+fn wait_with_cancel<T>(
+    receiver: std::sync::mpsc::Receiver<Result<T, String>>,
+    cancel: Arc<AtomicBool>,
+) -> Result<T, String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(180);
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("Инструмент остановлен пользователем.".to_string());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("Инструмент превысил внешний таймаут 180 с; backend разблокирован.".to_string());
+        }
+        match receiver.recv_timeout(Duration::from_millis(250)) {
+            Ok(result) => return result,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("Поток инструмента завершился без результата.".to_string());
+            }
+        }
+    }
+}
+
+fn import_off_runtime(
+    selector: String,
+    name: String,
+    include_workspace: bool,
+    include_subagents: bool,
+    system_prompt: String,
+    cancel: Arc<AtomicBool>,
+) -> Result<crate::dsh_import::ImportResult, String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::dsh_import::import_session(
+                &selector,
+                &name,
+                include_workspace,
+                include_subagents,
+                system_prompt,
+            )
+        }))
+        .unwrap_or_else(|_| Err("Внутренняя ошибка DSH importer (panic перехвачен).".to_string()));
+        let _ = sender.send(result);
+    });
+    wait_with_cancel(receiver, cancel)
+}
+
+fn parse_rename_query(query: &str) -> Result<(String, String), String> {
+    if let Ok(value) = serde_json::from_str::<Value>(query) {
+        let old = value.get("old").and_then(Value::as_str).unwrap_or("").trim();
+        let new = value.get("new").and_then(Value::as_str).unwrap_or("").trim();
+        if !old.is_empty() && !new.is_empty() {
+            return Ok((old.to_string(), new.to_string()));
+        }
+    }
+    let Some((old, new)) = query.split_once('|') else {
+        return Err("conversation_rename: нужен JSON {old,new} или 'старое|новое'".to_string());
+    };
+    if old.trim().is_empty() || new.trim().is_empty() {
+        return Err("conversation_rename: пустое имя".to_string());
+    }
+    Ok((old.trim().to_string(), new.trim().to_string()))
+}
+
+fn creation_request_is_only(text: &str) -> bool {
+    let text = text.to_lowercase();
+    ![
+        "затем", "потом", "после создания", "после этого", "после чего",
+        " и создай", " и сделай", " и напиши", " и скопируй", " и перенеси",
+        " и найди", " и запусти", " и установи", " и открой", " и прочитай",
+        " и разбери", " и проанализируй", " и начни",
+    ].iter().any(|marker| text.contains(marker))
+}
+
+fn format_updated_at(raw: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .map(|date| date.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M:%S").to_string())
+        .unwrap_or_else(|_| raw.to_string())
+}
+
+fn delete_all_intent(text: &str) -> bool {
+    let text = text.to_lowercase();
+    text.contains("conversation_delete_all")
+        || (text.contains("удали") && (text.contains("все беседы") || text.contains("все диалоги")))
+        || text.contains("delete all conversations")
+}
+
+fn home_intent(text: &str) -> bool {
+    let text = text.trim().to_lowercase();
+    text == "/home"
+        || text.contains("conversation_home")
+        || text.contains("домой")
+        || text.contains("в home")
+        || text.contains("выйди")
+        || text.contains("выйти")
+}
+
+/// Системный промпт: окружение, project instructions, инструменты, навыки и память.
+fn build_system_prompt(memory: &Memory, workspace: &str) -> String {
+    let skills = crate::skills::help_text(&crate::skills::load());
+    crate::prompt::build_with_workspace(&memory.text(), &skills, &combined_tools_help(), workspace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shell_tool_works_inside_async_agent_runtime() {
+        let action = IntendedAction {
+            action: "shell_run".to_string(),
+            query: "echo WALTER_NESTED_OK".to_string(),
+            ..Default::default()
+        };
+        let result = execute_off_runtime(&action, Arc::new(AtomicBool::new(false)), "").expect("nested runtime tool should not panic");
+        assert!(result.contains("WALTER_NESTED_OK"));
+    }
+
+    #[test]
+    fn cancel_releases_agent_from_hung_synchronous_tool() {
+        let action = IntendedAction {
+            action: "shell_run".to_string(),
+            query: "sleep 20".to_string(),
+            ..Default::default()
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        let error = execute_off_runtime(&action, cancel, "").unwrap_err();
+        assert!(error.contains("остановлен"));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[tokio::test]
+    async fn cancel_interrupts_stalled_model_response() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Instant;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buffer = [0u8; 2048];
+                let _ = stream.read(&mut buffer);
+                std::thread::sleep(Duration::from_secs(5));
+                let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+
+        let mut agent = Agent::new(History::default());
+        agent.msgs.push(json!({"role":"user","content":"test"}));
+        let cancel = agent.cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            cancel.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let result = agent
+            .loop_model(
+                "key",
+                &format!("http://{address}/chat/completions"),
+                Arc::new(|_| {}),
+                Arc::new(|_| {}),
+                Arc::new(|_| {}),
+            )
+            .await;
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2), "cancel took too long: {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn destructive_and_home_actions_require_current_user_intent() {
+        assert!(delete_all_intent("удали все беседы"));
+        assert!(delete_all_intent("conversation_delete_all"));
+        assert!(!delete_all_intent("покажи беседы"));
+        assert!(home_intent("/home"));
+        assert!(home_intent("выйди из беседы"));
+        assert!(!home_intent("покажи беседы"));
+    }
+
+    #[test]
+    fn conversation_updated_at_uses_local_date_time() {
+        let formatted = format_updated_at("2026-12-04T13:11:35.802Z");
+        assert!(!formatted.contains('T'));
+        assert!(!formatted.contains('Z'));
+        assert!(!formatted.contains(".802"));
+        assert!(formatted.starts_with("04.12.2026 "));
+    }
+
+    #[test]
+    fn creation_only_requests_skip_second_model_turn() {
+        assert!(creation_request_is_only("создай новую беседу с названием plants"));
+        assert!(creation_request_is_only("создай новую беседу и назови system-management"));
+        assert!(!creation_request_is_only("создай беседу work, затем создай файл plan.md"));
+        assert!(!creation_request_is_only("создай беседу work и напиши отчёт"));
+    }
+}
