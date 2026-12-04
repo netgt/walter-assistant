@@ -11,10 +11,15 @@ import java.net.URI
 /** Выбранная модель и универсальный OpenAI-совместимый каталог /models. */
 object ModelSettings {
     const val DEFAULT_MODEL = "deepseek-chat"
+    const val DEFAULT_EFFORT = ""
 
     fun selected(prefs: SharedPreferences): String =
         prefs.getString(Prefs.KEY_MODEL, DEFAULT_MODEL)?.trim()
             ?.takeIf { it.isNotBlank() } ?: DEFAULT_MODEL
+
+    fun selectedEffort(prefs: SharedPreferences): String =
+        prefs.getString(Prefs.KEY_REASONING_EFFORT, DEFAULT_EFFORT)?.trim().orEmpty()
+            .takeIf { it in setOf("low", "medium", "high") } ?: DEFAULT_EFFORT
 
     /** /v1/chat/completions → /v1/models; /chat/completions → /models; /v1 → /v1/models. */
     fun modelsEndpoint(baseUrl: String): String {
@@ -27,6 +32,12 @@ object ModelSettings {
             else -> "$path/models"
         }.ifBlank { "/models" }
         return URI(uri.scheme, uri.authority, modelsPath, null, null).toString()
+    }
+
+    /** default не добавляет поле: провайдеры без reasoning_effort продолжают работать. */
+    fun withReasoningEffort(body: JSONObject, effort: String): JSONObject {
+        if (effort in setOf("low", "medium", "high")) body.put("reasoning_effort", effort)
+        return body
     }
 
     /** JSONObject.optString(NULL) возвращает строку "null" — для потока это недопустимо. */
