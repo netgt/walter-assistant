@@ -4,6 +4,13 @@
 
 ## Статус
 
+v0.21.10:
+
+- Settings использует явный Image 16px с центрированием вместо внутренней базовой линии Button;
+- Send/Stop/Settings имеют фиксированный размер 32×32 и общий нижний край;
+- placeholder отсутствует, compact Viewport и auto-grow сохранены;
+- 149 тестов, core-only релиз, tools-пакет не менялся.
+
 v0.21.9:
 
 - placeholder и его Overlay полностью удалены из composer;

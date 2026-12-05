@@ -207,7 +207,12 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     header.set_show_title_buttons(false);
     header.set_margin_end(0);
     let settings_button = Button::new();
-    settings_button.set_icon_name("emblem-system-symbolic");
+    let settings_icon = gtk::Image::from_icon_name("emblem-system-symbolic");
+    settings_icon.set_pixel_size(16);
+    settings_icon.set_halign(gtk::Align::Center);
+    settings_icon.set_valign(gtk::Align::Center);
+    settings_button.set_child(Some(&settings_icon));
+    settings_button.set_size_request(32, 32);
     settings_button.set_tooltip_text(Some("Настройки"));
     settings_button.add_css_class("walter-icon-control");
     let home_button = Button::new();
@@ -281,11 +286,13 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     let send_button = Button::new();
     send_button.set_tooltip_text(Some("Отправить"));
     send_button.add_css_class("walter-send");
+    send_button.set_size_request(32, 32);
     send_button.set_valign(gtk::Align::End);
     send_button.set_child(Some(&send_arrow_icon()));
     let stop_button = Button::new();
     stop_button.set_tooltip_text(Some("Остановить текущий запуск"));
     stop_button.add_css_class("walter-stop");
+    stop_button.set_size_request(32, 32);
     stop_button.set_valign(gtk::Align::End);
     stop_button.set_child(Some(&stop_square_icon()));
     stop_button.set_visible(false);
