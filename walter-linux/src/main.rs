@@ -972,6 +972,9 @@ fn install_css() {
           border-radius: 999px;
           min-width: 32px;
           min-height: 32px;
+          padding: 0;
+          border: none;
+          margin: 0;
         }
         .walter-icon-control:hover { background: #eceff2; }
 
