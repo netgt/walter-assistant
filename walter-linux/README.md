@@ -4,6 +4,13 @@
 
 ## Статус
 
+v0.21.9:
+
+- placeholder и его Overlay полностью удалены из composer;
+- Send/Stop/Settings получили `valign=End` и остаются прижатыми книзу при росте поля;
+- compact Viewport, auto-grow, wheel scrolling, Enter/Shift+Enter и пустая высота 42px сохранены;
+- 149 тестов, core-only релиз, tools-пакет не менялся.
+
 v0.21.8:
 
 - Viewport composer получил `valign=Center` и не растягивается на высоту ряда;
