@@ -271,33 +271,22 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
         });
     }
     entry_scroll.add_controller(entry_wheel);
-    let entry_overlay = gtk::Overlay::new();
-    entry_overlay.set_child(Some(&entry_scroll));
-    let entry_placeholder = gtk::Label::new(Some("Спроси меня…"));
-    entry_placeholder.add_css_class("walter-entry-placeholder");
-    entry_placeholder.set_halign(gtk::Align::Start);
-    entry_placeholder.set_valign(gtk::Align::Center);
-    entry_placeholder.set_margin_start(10);
-    entry_placeholder.set_can_target(false);
-    entry_overlay.add_overlay(&entry_placeholder);
     {
-        let placeholder = entry_placeholder.clone();
         let entry_view = entry.clone();
         let entry_scroll = entry_scroll.clone();
-        entry.buffer().connect_changed(move |buffer| {
-            placeholder.set_visible(buffer.char_count() == 0);
+        entry.buffer().connect_changed(move |_| {
             update_composer_height(&entry_view, &entry_scroll);
         });
     }
     let send_button = Button::new();
     send_button.set_tooltip_text(Some("Отправить"));
     send_button.add_css_class("walter-send");
-    send_button.set_valign(gtk::Align::Center);
+    send_button.set_valign(gtk::Align::End);
     send_button.set_child(Some(&send_arrow_icon()));
     let stop_button = Button::new();
     stop_button.set_tooltip_text(Some("Остановить текущий запуск"));
     stop_button.add_css_class("walter-stop");
-    stop_button.set_valign(gtk::Align::Center);
+    stop_button.set_valign(gtk::Align::End);
     stop_button.set_child(Some(&stop_square_icon()));
     stop_button.set_visible(false);
 
@@ -307,9 +296,9 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     input_row.set_margin_bottom(8);
     input_row.set_margin_start(16);
     input_row.set_margin_end(16);
-    input_row.append(&entry_overlay);
+    input_row.append(&entry_scroll);
     input_row.append(&send_button);
-    settings_button.set_valign(gtk::Align::Center);
+    settings_button.set_valign(gtk::Align::End);
     input_row.append(&settings_button);
     input_row.append(&stop_button);
 
@@ -1118,10 +1107,6 @@ fn install_css() {
           border: none;
           box-shadow: none;
           min-height: 0;
-        }
-        .walter-entry-placeholder {
-          color: #81858C;
-          font-size: 14px;
         }
         button.walter-send {
           background: #4176E6;
