@@ -1,11 +1,13 @@
 {
-  "name":"max","version":"1.0.0","protocol":"1","executable":"../tools/walter-tool-messengers",
-  "description":"MAX Bot API",
+  "name":"max","version":"2.0.0","protocol":"1","executable":"../tools/walter-tool-max-web",
+  "description":"MAX Web — личная сессия web.max.ru через локальный Chromium profile",
   "actions":[
-    {"name":"max_list","description":"Чаты MAX","usage":"пусто","timeout_secs":60},
-    {"name":"max_read","description":"Сообщения чата MAX","usage":"query: chat_id|лимит","timeout_secs":60},
-    {"name":"max_send","description":"Отправить в MAX","usage":"query JSON {chat_id,text}","timeout_secs":60},
-    {"name":"max_poll","description":"Фоновый опрос MAX","usage":"internal","timeout_secs":120,"hidden":true}
+    {"name":"max_login","description":"Открыть официальный MAX Web для ручного QR-входа","usage":"пусто; сессия сохраняется локально","timeout_secs":30},
+    {"name":"max_status","description":"Проверить состояние MAX Web сессии без вывода личных данных","usage":"пусто","timeout_secs":60},
+    {"name":"max_list","description":"Видимые чаты личной MAX Web сессии","usage":"пусто; сначала max_login при необходимости","timeout_secs":60},
+    {"name":"max_read","description":"Видимые сообщения выбранного чата MAX Web","usage":"query: точное видимое название чата","timeout_secs":60},
+    {"name":"max_send","description":"Отправить сообщение через MAX Web после подтверждения","usage":"query JSON {chat,text,confirm:true}; confirm обязателен","timeout_secs":60},
+    {"name":"max_poll","description":"Фоновый diff MAX Web chat summaries","usage":"internal","timeout_secs":120,"hidden":true}
   ],
-  "background":{"enabled":true,"interval_secs":30,"action":"max_poll","mode":"poll"}
+  "background":{"enabled":true,"interval_secs":60,"action":"max_poll","mode":"poll"}
 }

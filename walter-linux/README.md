@@ -4,6 +4,17 @@
 
 ## Статус
 
+v0.23.0 — MAX Web и отдельный CLI:
+
+- Bot API manifest MAX заменён на `walter-tool-max-web`: официальный web.max.ru, persistent Chromium profile, manual QR login, loopback CDP;
+- `max_login/max_status/max_list/max_read/max_send(confirm:true)/max_poll`; list/read имеют headless fallback, poll без visible session молчит и не запускает процессы;
+- MAX profile mode700, state mode600, без cookies/QR/session tokens в логах/GitHub; generic DOM требует live QR calibration;
+- добавлен отдельный опциональный пакет `walter-linux-cli` с `/usr/bin/wltr`;
+- `wltr` без args показывает все беседы включая Home; `wltr <conversation> <query...>` выполняет один запрос через общий walterd;
+- CLI линейно выводит status/reasoning/tools/reply/cards без disclosures, фильтрует scoped events и использует exit codes 0/1/2;
+- unit tests: MAX Web 13, wltr 14; Google Drive OAuth requirements documented в сессии;
+- Release включает core, tools, cli и SHA256; Privacy audit обязателен.
+
 v0.22.2:
 
 - sender display name проходит RFC 2047 Base64/Q decode, включая Q token edge case;
