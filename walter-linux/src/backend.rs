@@ -23,6 +23,8 @@ pub enum UiEvent {
     Incoming(String),
     Error(String),
     OpenUrl(String),
+    MailCards { items: Vec<crate::ui_event::MailCardData> },
+    CalendarCards { items: Vec<crate::ui_event::CalendarCardData> },
     Scoped { conversation: String, event: Box<UiEvent> },
     BusyState { conversation: String, busy: bool },
     StartupHome { history: Vec<crate::history::Entry>, busy: bool },
@@ -599,14 +601,30 @@ fn run_query_on_daemon(
         let writer = writer.clone();
         let running = forward_ui.clone();
         let conversation = conversation.clone();
+        let live_history = live_history.clone();
         std::thread::spawn(move || {
             while running.load(Ordering::SeqCst) {
                 for request in crate::ui_event::drain() {
-                    match request {
+                    let (role, payload, event) = match request {
                         crate::ui_event::UiRequest::OpenUrl(url) => {
                             let _ = send_scoped(&writer, &conversation, UiEvent::OpenUrl(url));
+                            continue;
                         }
-                    }
+                        crate::ui_event::UiRequest::MailCards(items) => {
+                            let payload = serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string());
+                            ("mail_cards", payload, UiEvent::MailCards { items })
+                        }
+                        crate::ui_event::UiRequest::CalendarCards(items) => {
+                            let payload = serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string());
+                            ("calendar_cards", payload, UiEvent::CalendarCards { items })
+                        }
+                    };
+                    live_history.lock().unwrap_or_else(|e| e.into_inner()).entries.push(crate::history::Entry {
+                        role: role.to_string(),
+                        content: payload,
+                        at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
+                    });
+                    let _ = send_scoped(&writer, &conversation, event);
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }

@@ -635,6 +635,14 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
                     show_tool_ui("browser");
                     browser_panel_ui.open_url(&url);
                 }
+                UiEvent::MailCards { items } => {
+                    chat_ui.mail_cards_at(&items, &chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string());
+                    scroll = true;
+                }
+                UiEvent::CalendarCards { items } => {
+                    chat_ui.calendar_cards_at(&items, &chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string());
+                    scroll = true;
+                }
                 UiEvent::Scoped { .. } => unreachable!("scoped event уже обработан выше"),
             }
         }
@@ -644,6 +652,14 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
                 ui_event::UiRequest::OpenUrl(url) => {
                     show_tool_ui("browser");
                     browser_panel_ui.open_url(&url);
+                }
+                ui_event::UiRequest::MailCards(items) => {
+                    chat_ui.mail_cards_at(&items, &chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string());
+                    scroll = true;
+                }
+                ui_event::UiRequest::CalendarCards(items) => {
+                    chat_ui.calendar_cards_at(&items, &chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string());
+                    scroll = true;
                 }
             }
         }
@@ -879,6 +895,14 @@ fn render_history(transcript: &Transcript, entries: &[history::Entry]) {
         }
         if entry.role == "reasoning" {
             transcript.history_step_at("Думаю", &entry.content, &entry.at);
+        } else if entry.role == "mail_cards" {
+            if let Ok(items) = serde_json::from_str::<Vec<crate::ui_event::MailCardData>>(&entry.content) {
+                transcript.mail_cards_at(&items, &entry.at);
+            }
+        } else if entry.role == "calendar_cards" {
+            if let Ok(items) = serde_json::from_str::<Vec<crate::ui_event::CalendarCardData>>(&entry.content) {
+                transcript.calendar_cards_at(&items, &entry.at);
+            }
         } else if entry.role == "user" {
             transcript.user_bubble_at(&entry.content, &entry.at);
         } else {
@@ -1044,6 +1068,31 @@ fn install_css() {
           font-family: 'JetBrains Mono', 'Liberation Mono', monospace;
           letter-spacing: 0;
         }
+
+        .walter-data-card {
+          background: #F8F9FB;
+          border: 1px solid rgba(0, 0, 0, 0.09);
+          border-radius: 12px;
+          margin-top: 4px;
+          margin-bottom: 4px;
+        }
+        .walter-data-card button {
+          background: transparent;
+          border: none;
+          box-shadow: none;
+          padding: 10px 12px;
+        }
+        .walter-data-card-title { font-size: 14px; font-weight: 600; color: #0F1115; }
+        .walter-data-card-subtitle { font-size: 12px; color: #61666B; }
+        .walter-data-card-body {
+          font-size: 13px;
+          color: #374151;
+          padding-left: 12px;
+          padding-right: 12px;
+          padding-bottom: 10px;
+        }
+        .walter-data-card-unread { color: #4176E6; }
+        .walter-data-card-chevron { color: #81858C; }
 
         .step-expander {
           background: transparent;

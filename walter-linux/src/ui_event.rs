@@ -1,11 +1,38 @@
 use std::sync::Mutex;
 
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MailCardData {
+    pub account: String,
+    pub folder: String,
+    pub uid: u32,
+    pub date: String,
+    pub from: String,
+    pub subject: String,
+    pub seen: bool,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CalendarCardData {
+    pub title: String,
+    pub start: String,
+    pub end: String,
+    pub location: String,
+    pub description: String,
+    pub all_day: bool,
+    pub recurring: bool,
+}
+
 /// Запросы из инструментов (поток агента) в UI (главный поток GTK).
 /// Инструменты не знают про UI-канал событий — они кладут запросы сюда,
 /// а главный цикл забирает их по таймеру.
 #[derive(Debug, Clone)]
 pub enum UiRequest {
     OpenUrl(String),
+    MailCards(Vec<MailCardData>),
+    CalendarCards(Vec<CalendarCardData>),
 }
 
 static QUEUE: Mutex<Vec<UiRequest>> = Mutex::new(Vec::new());

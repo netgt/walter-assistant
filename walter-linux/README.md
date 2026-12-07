@@ -4,6 +4,17 @@
 
 ## Статус
 
+v0.22.0 — все почтовые аккаунты, рабочий CalDAV и карточки:
+
+- `mail_list` по пустому query читает все аккаунты, по индексу — один; ошибка одного аккаунта не блокирует остальные; preview до 500 chars через PEEK;
+- calendar read/agenda объединяют все calendar_paths + CalDAV cache;
+- `calendar_sync` использует REPORT calendar-query, multistatus calendar-data XML/CDATA/unescape и фактический VEVENT count;
+- protocol `{text,ui}` отделяет текст модели от типизированных mail/calendar cards;
+- GTK disclosure cards полноширинные, с preview/description, unread/repeat/all-day metadata, без Android action/prompt buttons; cards сохраняются в history;
+- реальная privacy-safe проверка: 2 mail accounts дали 22 cards из обоих; CalDAV sync=70 events, agenda=2, cache agenda=2;
+- mock GUI: history restore и expanded mail card screenshot; все target-тесты зелёные (155 main, 112 lib, 13 external bin);
+- обновляются core `walter-linux` и tools `walter-linux-tools`; Privacy audit обязателен.
+
 v0.21.12:
 
 - SSE `error decoding response body`, connection/network errors, HTTP 429/5xx и пустой поток получают до 2 автоматических повторов;
