@@ -53,7 +53,6 @@ fn watch_loop(config: &mut Config, sender: &Sender<UiEvent>) {
                 });
                 continue;
             }
-            notify("Loop", &format!("{team}/{name}: {}", message.chars().take(150).collect::<String>()));
             let _ = sender.send(UiEvent::Incoming(text));
         }
     }
@@ -86,7 +85,6 @@ fn watch_max(config: &mut Config, sender: &Sender<UiEvent>) {
             });
             continue;
         }
-        notify("MAX", &text.chars().take(150).collect::<String>());
         let _ = sender.send(UiEvent::Incoming(text));
     }
 }
@@ -149,7 +147,6 @@ fn run_telegram_watcher(sender: Sender<UiEvent>) {
                     });
                     continue;
                 }
-                notify("Telegram", &format!("{chat}: {}", text.chars().take(150).collect::<String>()));
                 let _ = sender.send(UiEvent::Incoming(full));
             }
         }
@@ -227,7 +224,6 @@ fn watch_mail(config: &mut Config, sender: &Sender<UiEvent>) {
                 });
                 continue;
             }
-            notify("Почта", &format!("{} — {}", head.from, head.subject));
             let _ = sender.send(UiEvent::Incoming(text));
         }
     }
