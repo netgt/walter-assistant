@@ -631,6 +631,10 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
                     chat_ui.status_bubble(&format!("Событие: {text}"));
                     scroll = true;
                 }
+                UiEvent::BackgroundEvent { event } => {
+                    chat_ui.background_event_at(&event, &event.at);
+                    scroll = true;
+                }
                 UiEvent::OpenUrl(url) => {
                     show_tool_ui("browser");
                     browser_panel_ui.open_url(&url);
@@ -902,6 +906,10 @@ fn render_history(transcript: &Transcript, entries: &[history::Entry]) {
         } else if entry.role == "calendar_cards" {
             if let Ok(items) = serde_json::from_str::<Vec<crate::ui_event::CalendarCardData>>(&entry.content) {
                 transcript.calendar_cards_at(&items, &entry.at);
+            }
+        } else if entry.role == "background_event" {
+            if let Ok(event) = serde_json::from_str::<crate::ui_event::BackgroundEventData>(&entry.content) {
+                transcript.background_event_at(&event, &entry.at);
             }
         } else if entry.role == "user" {
             transcript.user_bubble_at(&entry.content, &entry.at);

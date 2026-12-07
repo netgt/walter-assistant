@@ -25,6 +25,13 @@ pub struct CalendarCardData {
     pub recurring: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BackgroundEventData {
+    pub source: String,
+    pub text: String,
+    pub at: String,
+}
+
 /// Запросы из инструментов (поток агента) в UI (главный поток GTK).
 /// Инструменты не знают про UI-канал событий — они кладут запросы сюда,
 /// а главный цикл забирает их по таймеру.

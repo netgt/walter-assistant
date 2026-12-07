@@ -605,6 +605,22 @@ impl Transcript {
         chat_links::append_time_caption(&self.container, time);
     }
 
+    /// Постоянная карточка фонового события Walter; сохраняется только в Home.
+    pub fn background_event_at(&self, event: &crate::ui_event::BackgroundEventData, time: &str) {
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let title = card_label("walter-data-card-title", 22);
+        title.set_text(&event.source);
+        content.append(&title);
+        let subtitle = card_label("walter-data-card-subtitle", 19);
+        subtitle.set_text("Фоновое событие Walter");
+        content.append(&subtitle);
+        let body = card_label("walter-data-card-body", 21);
+        body.set_text(&event.text);
+        body.set_visible(false);
+        self.container.append(&disclosure_card(content, body));
+        chat_links::append_time_caption(&self.container, time);
+    }
+
     /// Разделитель дня в истории: аккуратный центрированный вторичный label.
     pub fn date_section(&self, text: &str) {
         let label = gtk::Label::new(Some(text));

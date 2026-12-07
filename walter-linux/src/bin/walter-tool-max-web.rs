@@ -1,16 +1,17 @@
 //! Внешний JSON stdio-инструмент Walter «max-web» (протокол версии 1).
 //!
 //! Браузерный доступ к web.max.ru через Chromium/CDP (chromiumoxide). В отличие
-//! от `walter-tool-messengers` (Bot API), здесь работа идёт с реальным DOM
-//! видимой или временной headless-сессии с persistent profile.
+//! от `walter-tool-messengers` (Bot API), здесь работа идёт с реальным DOM.
 //!
-//! Действия:
-//! - `max_login` — запуск видимого Chromium с отдельным profile и QR-входом;
-//! - `max_status` — login_required/ready по DOM;
-//! - `max_list` — видимые чаты (generic DOM, dedup/cap);
-//! - `max_read` — сообщения выбранного чата;
-//! - `max_send` — отправка (только с `confirm:true`);
-//! - `max_poll` — baseline/diff снимка видимых чатов.
+//! Lifecycle:
+//! - `max_login` — только видимый Chromium (CDP 9223) с persistent profile для
+//!   ручного QR-входа;
+//! - persistent hidden Chromium (CDP 9224) на loopback с тем же profile,
+//!   запускается как detached `std::process::Command` (`--headless=new`) и
+//!   никогда не убивается после действий;
+//! - `max_status`/`max_list`/`max_read`/`max_send`/`max_poll` всегда работают с
+//!   hidden-сессией 9224, подключаясь к уже запущенному процессу (attach), а при
+//!   его отсутствии запуская его один раз и дожидаясь CDP.
 //!
 //! Privacy: cookies/QR/session/tokens никогда не читаются и не выводятся.
 //! Снимок в `state.json` хранит только названия чатов и короткие превью, без
@@ -18,22 +19,26 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use walter_linux::config::Config;
 use walter_linux::tool_runtime;
 
-use chromiumoxide::{Browser, BrowserConfig, Page};
+use chromiumoxide::{Browser, Page};
 use futures_util::StreamExt;
 
-/// CDP-адрес видимого браузера (loopback).
+/// CDP-адрес видимого браузера (loopback, только QR-вход).
 const CDP_URL: &str = "http://127.0.0.1:9223";
+/// CDP-адрес persistent hidden браузера (loopback).
+const HIDDEN_CDP_URL: &str = "http://127.0.0.1:9224";
 /// Целевой адрес мессенджера.
 const MAX_URL: &str = "https://web.max.ru";
-/// Порт отладки, который открывает `max_login`.
+/// Порт отладки видимого браузера, который открывает `max_login`.
 const CDP_PORT: u16 = 9223;
+/// Порт отладки persistent hidden браузера.
+const HIDDEN_CDP_PORT: u16 = 9224;
 
 /// Максимум чатов в `max_list`.
 const MAX_LIST_CAP: usize = 60;
@@ -90,59 +95,71 @@ fn handle(action: &str, args: &Value) -> Result<Value, String> {
 // Действия
 // ---------------------------------------------------------------------------
 
-/// Запускает видимый Chromium с отдельным persistent profile и CDP на loopback.
-/// Возвращает инструкцию ручного QR-входа и не ждёт завершения.
+/// Открывает видимый Chromium для QR-входа (CDP 9223). Если persistent hidden
+/// уже в состоянии `ready` — окно не открывается и возвращается `ready`.
 fn max_login() -> Result<Value, String> {
     let base = base_dir();
     create_dir_mode700(&base)?;
     let profile = profile_dir();
     create_dir_mode700(&profile)?;
 
-    let exe = browser_executable()?;
-    let mut cmd = std::process::Command::new(&exe);
-    cmd.arg(format!("--user-data-dir={}", profile.display()))
-        .arg(format!("--remote-debugging-port={CDP_PORT}"))
-        .arg("--remote-debugging-address=127.0.0.1")
-        .arg("--no-first-run")
-        .arg("--no-default-browser-check")
-        .arg(MAX_URL)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    cmd.spawn()
-        .map_err(|e| format!("не удалось запустить браузер {}: {e}", exe.display()))?;
+    run_sync(async {
+        // hidden уже готов — окно не открываем.
+        if let Ok(hidden) = BrowserSession::connect_hidden().await {
+            let page = resolve_page(&hidden).await?;
+            ensure_navigated(&page, true).await?;
+            let ready = classify_status(&scan_status(&page).await?) == "ready";
+            if ready {
+                hidden.detach();
+                return Ok(tool_runtime::text(
+                    "MAX Web: ready (вход выполнен).".to_string(),
+                ));
+            }
+            // hidden работает, но не залогинен — закрываем его, чтобы
+            // освободить profile lock для видимого QR-входа.
+            close_browser_process(hidden).await;
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        }
 
-    Ok(tool_runtime::text(
-        "MAX Web: браузер запущен. В открывшемся окне выполни вход по QR-коду, \
-         дождись списка чатов. После входа вызови max_status или max_list."
-            .to_string(),
-    ))
+        // Нужен QR: видимый уже открыт — оставляем его.
+        if BrowserSession::connect_visible().await.is_ok() {
+            return Ok(tool_runtime::text(
+                "MAX Web: браузер уже запущен. Выполни вход по QR-коду и \
+                 дождись списка чатов."
+                    .to_string(),
+            ));
+        }
+
+        launch_visible(&profile)?;
+        Ok(tool_runtime::text(
+            "MAX Web: браузер запущен. Выполни вход по QR-коду и дождись \
+             списка чатов. После входа вызови max_status или max_list."
+                .to_string(),
+        ))
+    })
 }
 
-/// Определяет login_required/ready. Сначала подключается к CDP видимого
-/// браузера; при недоступности — временный headless с тем же profile
-/// (закрывается корректно по завершении).
+/// Определяет login_required/ready через persistent hidden-сессию (9224).
 fn max_status() -> Result<Value, String> {
     run_sync(async {
-        let session = match BrowserSession::connect_visible().await {
-            Ok(session) => session,
-            Err(_) => {
-                let profile = profile_dir();
-                create_dir_mode700(&profile)?;
-                BrowserSession::launch_headless(&profile).await?
+        let session = match ensure_hidden().await? {
+            HiddenSetup::Session(session) => session,
+            HiddenSetup::LoginRequired => {
+                return Ok(tool_runtime::text(
+                    "MAX Web: login required. Запусти max_login и отсканируй QR-код."
+                        .to_string(),
+                ));
             }
         };
-        let owned = session.owned;
         let page = resolve_page(&session).await?;
-        ensure_navigated(&page, owned).await?;
-        let signals = scan_status(&page).await?;
-        let status = classify_status(&signals);
-        session.close().await;
+        ensure_navigated(&page, true).await?;
+        let status = classify_status(&scan_status(&page).await?);
+        session.detach();
 
         let text = if status == "ready" {
-            format!("MAX Web: ready (вход выполнен; chats={}).", signals.chats)
+            "MAX Web: ready (вход выполнен).".to_string()
         } else {
-            format!("MAX Web: login required (qr={}, login_words={}, chats={}). Запусти max_login.", signals.qr, signals.login_words, signals.chats)
+            "MAX Web: login required. Запусти max_login и отсканируй QR-код.".to_string()
         };
         Ok(tool_runtime::text(text))
     })
@@ -152,13 +169,12 @@ fn max_status() -> Result<Value, String> {
 fn max_list(args: &Value) -> Result<Value, String> {
     let cap = list_cap(args);
     run_sync(async {
-        let session = BrowserSession::connect_or_headless().await?;
-        let owned = session.owned;
+        let session = hidden_or_login_required().await?;
         let page = resolve_page(&session).await?;
-        ensure_navigated(&page, owned).await?;
+        ensure_navigated(&page, true).await?;
         ensure_ready(&page).await?;
         let summaries = dedup_cap(extract_chats(&page).await?, cap);
-        session.close().await;
+        session.detach();
         let text = if summaries.is_empty() {
             "MAX Web: видимых чатов нет.".to_string()
         } else {
@@ -175,15 +191,14 @@ fn max_read(args: &Value) -> Result<Value, String> {
         return Err("max_read: укажи название чата (max_list).".to_string());
     }
     run_sync(async move {
-        let session = BrowserSession::connect_or_headless().await?;
-        let owned = session.owned;
+        let session = hidden_or_login_required().await?;
         let page = resolve_page(&session).await?;
-        ensure_navigated(&page, owned).await?;
+        ensure_navigated(&page, true).await?;
         ensure_ready(&page).await?;
         click_chat(&page, &query).await?;
         tokio::time::sleep(Duration::from_millis(800)).await;
         let messages = extract_messages(&page).await?;
-        session.close().await;
+        session.detach();
         Ok(tool_runtime::text(format_messages(&messages, &query)))
     })
 }
@@ -193,19 +208,20 @@ fn max_send(args: &Value) -> Result<Value, String> {
     let query = tool_runtime::string_arg(args, "query");
     let (chat, text) = parse_send_spec(&query)?;
     run_sync(async move {
-        let session = BrowserSession::connect_visible().await?;
+        let session = hidden_or_login_required().await?;
         let page = resolve_page(&session).await?;
-        ensure_navigated(&page, false).await?;
+        ensure_navigated(&page, true).await?;
         ensure_ready(&page).await?;
         click_chat(&page, &chat).await?;
         tokio::time::sleep(Duration::from_millis(600)).await;
         let input = page
             .find_element(INPUT_SELECTORS)
             .await
-            .map_err(|e| format!("поле ввода не найдено: {e}"))?;
-        input.click().await.map_err(|e| format!("клик поля ввода: {e}"))?;
-        input.type_str(&text).await.map_err(|e| format!("ввод текста: {e}"))?;
-        input.press_key("Enter").await.map_err(|e| format!("отправка: {e}"))?;
+            .map_err(|_| "поле ввода не найдено.".to_string())?;
+        input.click().await.map_err(|_| "клик поля ввода не удался.".to_string())?;
+        input.type_str(&text).await.map_err(|_| "ввод текста не удался.".to_string())?;
+        input.press_key("Enter").await.map_err(|_| "отправка не удалась.".to_string())?;
+        session.detach();
         Ok(tool_runtime::text(format!("MAX Web: отправлено в чат «{chat}».")))
     })
 }
@@ -217,14 +233,16 @@ fn max_poll() -> Result<Value, String> {
         return Ok(Value::Array(Vec::new()));
     }
     run_sync(async {
-        let session = match BrowserSession::connect_visible().await {
-            Ok(session) => session,
-            Err(_) => return Ok(Value::Array(Vec::new())),
+        let session = match ensure_hidden().await {
+            Ok(HiddenSetup::Session(session)) => session,
+            // Нет входа или не удалось подготовить hidden — событий нет.
+            Ok(HiddenSetup::LoginRequired) | Err(_) => return Ok(Value::Array(Vec::new())),
         };
         let page = resolve_page(&session).await?;
-        ensure_navigated(&page, false).await?;
+        ensure_navigated(&page, true).await?;
         // Не залогинены — новых событий нет, baseline не портим.
         if classify_status(&scan_status(&page).await?) == "login_required" {
+            session.detach();
             return Ok(Value::Array(Vec::new()));
         }
         let current = dedup_cap(extract_chats(&page).await?, POLL_CAP);
@@ -238,6 +256,7 @@ fn max_poll() -> Result<Value, String> {
                 .collect(),
         };
         save_snapshot(&path, &new_snapshot)?;
+        session.detach();
         Ok(Value::Array(events))
     })
 }
@@ -246,73 +265,177 @@ fn max_poll() -> Result<Value, String> {
 // Браузерная сессия
 // ---------------------------------------------------------------------------
 
-/// Одна сессия Chromium. `owned` — временный headless (закрывается по
-/// завершении); видимый браузер никогда не закрывается.
+/// Одна сессия Chromium через CDP. Браузерный процесс НЕ принадлежит сессии:
+/// persistent hidden переживает завершение инструмента, а `close`/`detach`
+/// только отключают локальный CDP-handler.
 struct BrowserSession {
     browser: Browser,
     handler_task: tokio::task::JoinHandle<()>,
-    owned: bool,
+}
+
+/// Результат подготовки persistent hidden-сессии.
+enum HiddenSetup {
+    Session(BrowserSession),
+    LoginRequired,
 }
 
 impl BrowserSession {
-    /// Подключение к уже запущенному видимому Chromium по CDP.
+    /// Подключение к уже запущенному persistent hidden Chromium (CDP 9224).
+    async fn connect_hidden() -> Result<Self, String> {
+        let pair = tokio::time::timeout(Duration::from_secs(6), Browser::connect(HIDDEN_CDP_URL))
+            .await
+            .map_err(|_| cdp_hidden_unavailable())?
+            .map_err(|_| cdp_hidden_unavailable())?;
+        Ok(Self::from_pair(pair))
+    }
+
+    /// Подключение к видимому Chromium (CDP 9223).
     async fn connect_visible() -> Result<Self, String> {
         let pair = tokio::time::timeout(Duration::from_secs(6), Browser::connect(CDP_URL))
             .await
-            .map_err(|_| cdp_unavailable())?
-            .map_err(|e| format!("CDP: {e}"))?;
-        Ok(Self::from_pair(pair, false))
+            .map_err(|_| cdp_visible_unavailable())?
+            .map_err(|_| cdp_visible_unavailable())?;
+        Ok(Self::from_pair(pair))
     }
 
-    async fn connect_or_headless() -> Result<Self, String> {
-        match Self::connect_visible().await {
-            Ok(session) => Ok(session),
-            Err(_) => {
-                let profile = profile_dir();
-                if !profile.is_dir() {
-                    return Err("MAX Web: сессия не настроена. Сначала max_login.".to_string());
-                }
-                Self::launch_headless(&profile).await
-            }
-        }
-    }
-
-    /// Временный headless Chromium с persistent profile.
-    async fn launch_headless(profile: &Path) -> Result<Self, String> {
-        let exe = browser_executable()?;
-        let config = BrowserConfig::builder()
-            .chrome_executable(&exe)
-            .user_data_dir(profile)
-            .new_headless_mode()
-            .build()
-            .map_err(|e| format!("конфигурация браузера: {e}"))?;
-        let pair = tokio::time::timeout(Duration::from_secs(40), Browser::launch(config))
-            .await
-            .map_err(|_| "запуск headless Chromium: таймаут".to_string())?
-            .map_err(|e| format!("запуск браузера: {e}"))?;
-        Ok(Self::from_pair(pair, true))
-    }
-
-    fn from_pair((browser, mut handler): (Browser, chromiumoxide::Handler), owned: bool) -> Self {
+    fn from_pair((browser, mut handler): (Browser, chromiumoxide::Handler)) -> Self {
         let handler_task = tokio::spawn(async move {
             while handler.next().await.is_some() {}
         });
-        Self { browser, handler_task, owned }
+        Self { browser, handler_task }
     }
 
-    /// Корректное завершение только для временного headless.
-    async fn close(mut self) {
-        if self.owned {
-            let _ = self.browser.close().await;
-        }
+    /// Отключение от CDP без завершения браузера: только abort handler.
+    fn detach(self) {
         self.handler_task.abort();
     }
 }
 
-/// Понятная ошибка при недоступном CDP, без секретов.
-fn cdp_unavailable() -> String {
-    "MAX Web: браузер/CDP 127.0.0.1:9223 недоступен. Запусти max_login (или подожди запуска окна)."
-        .to_string()
+/// Подключается к persistent hidden Chromium (9224). Если его нет — запускает
+/// один раз; повторные вызовы подключаются к уже запущенному процессу (attach),
+/// не плодя новые процессы. Если видимый 9223 с готовой сессией удерживает
+/// profile lock — корректно закрывает его через `Browser.close`; если QR ещё не
+/// пройден — оставляет окно и возвращает `LoginRequired`.
+async fn ensure_hidden() -> Result<HiddenSetup, String> {
+    if let Ok(session) = BrowserSession::connect_hidden().await {
+        return Ok(HiddenSetup::Session(session));
+    }
+
+    let profile = profile_dir();
+    if !profile.is_dir() {
+        return Ok(HiddenSetup::LoginRequired);
+    }
+
+    // Видимый 9223 может удерживать profile lock.
+    if let Ok(visible) = BrowserSession::connect_visible().await {
+        let page = resolve_page(&visible).await?;
+        ensure_navigated(&page, false).await?;
+        let ready = classify_status(&scan_status(&page).await?) == "ready";
+        if !ready {
+            // QR ещё не пройден — оставляем окно и не запускаем hidden.
+            visible.detach();
+            return Ok(HiddenSetup::LoginRequired);
+        }
+        // Готовая сессия мешает profile lock — закрываем видимый.
+        close_browser_process(visible).await;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+    }
+
+    launch_hidden_detached(&profile)?;
+    Ok(HiddenSetup::Session(connect_hidden_wait().await?))
+}
+
+/// Для действий, которым нужна hidden-сессия: преобразует `LoginRequired` в
+/// понятную ошибку входа.
+async fn hidden_or_login_required() -> Result<BrowserSession, String> {
+    match ensure_hidden().await? {
+        HiddenSetup::Session(session) => Ok(session),
+        HiddenSetup::LoginRequired => {
+            Err("MAX Web требует входа. Запусти max_login и отсканируй QR-код.".to_string())
+        }
+    }
+}
+
+/// Ждёт появления CDP 9224 и подключается (запуск hidden уже выполнен).
+async fn connect_hidden_wait() -> Result<BrowserSession, String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match BrowserSession::connect_hidden().await {
+            Ok(session) => return Ok(session),
+            Err(_) => {
+                if Instant::now() >= deadline {
+                    return Err("MAX Web: hidden-браузер не запустился.".to_string());
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    }
+}
+
+/// Принудительное завершение браузера через `Browser.close` + abort handler.
+/// Используется только для видимого 9223, когда нужно освободить profile lock.
+async fn close_browser_process(session: BrowserSession) {
+    let BrowserSession { mut browser, handler_task } = session;
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// Аргументы командной строки видимого Chromium (CDP 9223, QR-вход).
+fn visible_args(profile: &Path) -> Vec<String> {
+    vec![
+        format!("--user-data-dir={}", profile.display()),
+        format!("--remote-debugging-port={CDP_PORT}"),
+        "--remote-debugging-address=127.0.0.1".to_string(),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        MAX_URL.to_string(),
+    ]
+}
+
+/// Аргументы командной строки persistent hidden Chromium (CDP 9224).
+fn hidden_args(profile: &Path) -> Vec<String> {
+    vec![
+        format!("--user-data-dir={}", profile.display()),
+        format!("--remote-debugging-port={HIDDEN_CDP_PORT}"),
+        "--remote-debugging-address=127.0.0.1".to_string(),
+        "--headless=new".to_string(),
+        "--disable-notifications".to_string(),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        MAX_URL.to_string(),
+    ]
+}
+
+/// Запуск detached-процесса Chromium с заданными аргументами (stdout/stderr null).
+/// Возвращает управление сразу; процесс живёт независимо от инструмента.
+fn spawn_browser(args: &[String]) -> Result<(), String> {
+    let exe = browser_executable()?;
+    std::process::Command::new(&exe)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|_| "не удалось запустить браузер.".to_string())?;
+    Ok(())
+}
+
+/// Запуск видимого Chromium для QR-входа (CDP 9223).
+fn launch_visible(profile: &Path) -> Result<(), String> {
+    spawn_browser(&visible_args(profile))
+}
+
+/// Запуск persistent hidden Chromium (CDP 9224).
+fn launch_hidden_detached(profile: &Path) -> Result<(), String> {
+    spawn_browser(&hidden_args(profile))
+}
+
+fn cdp_hidden_unavailable() -> String {
+    "MAX Web: hidden-браузер недоступен.".to_string()
+}
+
+fn cdp_visible_unavailable() -> String {
+    "MAX Web: браузер недоступен.".to_string()
 }
 
 /// Выбирает вкладку web.max.ru, иначе любую http-вкладку, иначе открывает новую.
@@ -321,7 +444,7 @@ async fn resolve_page(session: &BrowserSession) -> Result<Page, String> {
         .browser
         .pages()
         .await
-        .map_err(|e| format!("список вкладок: {e}"))?;
+        .map_err(|_| "список вкладок недоступен.".to_string())?;
 
     for page in &pages {
         if let Ok(Some(url)) = page.url().await {
@@ -344,14 +467,16 @@ async fn resolve_page(session: &BrowserSession) -> Result<Page, String> {
         .browser
         .new_page("about:blank")
         .await
-        .map_err(|e| format!("новая вкладка: {e}"))
+        .map_err(|_| "новая вкладка недоступна.".to_string())
 }
 
-/// Навигация на web.max.ru, если вкладка пустая или это headless.
+/// Навигация на web.max.ru, если вкладка пустая или это принудительно.
 async fn ensure_navigated(page: &Page, force: bool) -> Result<(), String> {
     let current = page.url().await.ok().flatten().unwrap_or_default();
     if force || current.is_empty() || current == "about:blank" || !current.starts_with("http") {
-        page.goto(MAX_URL).await.map_err(|e| format!("навигация: {e}"))?;
+        page.goto(MAX_URL)
+            .await
+            .map_err(|_| "навигация не удалась.".to_string())?;
         tokio::time::sleep(Duration::from_millis(1500)).await;
     }
     Ok(())
@@ -370,7 +495,7 @@ async fn click_chat(page: &Page, query: &str) -> Result<(), String> {
     let elements = page
         .find_elements(CHAT_SELECTORS)
         .await
-        .map_err(|e| format!("DOM чатов: {e}"))?;
+        .map_err(|_| "DOM чатов недоступен.".to_string())?;
     if elements.is_empty() {
         return Err("чаты не найдены. Проверь вход (max_status).".to_string());
     }
@@ -388,7 +513,7 @@ async fn click_chat(page: &Page, query: &str) -> Result<(), String> {
         }
     }
     let element = chosen.ok_or_else(|| format!("чат «{query}» не найден в списке (max_list)."))?;
-    element.click().await.map_err(|e| format!("клик по чату: {e}"))?;
+    element.click().await.map_err(|_| "клик по чату не удался.".to_string())?;
     Ok(())
 }
 
@@ -481,8 +606,8 @@ async fn extract_chats(page: &Page) -> Result<Vec<ChatSummary>, String> {
     let result = page
         .evaluate_expression(chat_scan_js())
         .await
-        .map_err(|e| format!("DOM: {e}"))?;
-    let raws: Vec<RawChat> = result.into_value().map_err(|e| format!("DOM parse: {e}"))?;
+        .map_err(|_| "DOM недоступен.".to_string())?;
+    let raws: Vec<RawChat> = result.into_value().map_err(|_| "DOM parse не удался.".to_string())?;
     let mut out = Vec::with_capacity(raws.len());
     for raw in raws {
         let title = normalize_title(&raw.title);
@@ -498,16 +623,20 @@ async fn scan_status(page: &Page) -> Result<StatusSignals, String> {
     let result = page
         .evaluate_expression(status_scan_js())
         .await
-        .map_err(|e| format!("DOM: {e}"))?;
-    result.into_value::<StatusSignals>().map_err(|e| format!("DOM parse: {e}"))
+        .map_err(|_| "DOM недоступен.".to_string())?;
+    result
+        .into_value::<StatusSignals>()
+        .map_err(|_| "DOM parse не удался.".to_string())
 }
 
 async fn extract_messages(page: &Page) -> Result<Vec<String>, String> {
     let result = page
         .evaluate_expression(messages_scan_js())
         .await
-        .map_err(|e| format!("DOM: {e}"))?;
-    result.into_value::<Vec<String>>().map_err(|e| format!("DOM parse: {e}"))
+        .map_err(|_| "DOM недоступен.".to_string())?;
+    result
+        .into_value::<Vec<String>>()
+        .map_err(|_| "DOM parse не удался.".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -532,8 +661,6 @@ struct Snapshot {
 fn classify_status(s: &StatusSignals) -> &'static str {
     if s.chats > 0 {
         "ready"
-    } else if s.qr || s.login_words {
-        "login_required"
     } else {
         "login_required"
     }
@@ -700,13 +827,12 @@ fn browser_executable() -> Result<PathBuf, String> {
             return Ok(path);
         }
     }
-    Err("Chromium не найден. Задай browser_executable в ~/.config/walter/config.json.".to_string())
+    Err("Chromium не найден.".to_string())
 }
 
 /// Создание каталога с правами 0700 (idempotent).
 fn create_dir_mode700(path: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(path)
-        .map_err(|e| format!("не удалось создать {}: {e}", path.display()))?;
+    std::fs::create_dir_all(path).map_err(|_| "не удалось создать каталог.".to_string())?;
     set_mode(path, 0o700)
 }
 
@@ -716,7 +842,7 @@ fn save_snapshot(path: &Path, snapshot: &Snapshot) -> Result<(), String> {
         create_dir_mode700(parent)?;
     }
     let json = serde_json::to_string(snapshot).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| format!("запись {}: {e}", path.display()))?;
+    std::fs::write(path, json).map_err(|_| "запись снимка не удалась.".to_string())?;
     set_mode(path, 0o600)
 }
 
@@ -730,7 +856,7 @@ fn load_snapshot(path: &Path) -> Option<Snapshot> {
 fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-        .map_err(|e| format!("не удалось задать права {}: {e}", path.display()))
+        .map_err(|_| "не удалось задать права.".to_string())
 }
 
 #[cfg(not(unix))]
@@ -750,7 +876,7 @@ where
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| format!("runtime: {e}"))?;
+        .map_err(|_| "runtime не запустился.".to_string())?;
     runtime.block_on(fut)
 }
 
@@ -887,5 +1013,36 @@ mod tests {
         assert_eq!(list_cap(&serde_json::json!({"query": "10"})), 10);
         assert_eq!(list_cap(&serde_json::json!({"query": "9999"})), 200);
         assert_eq!(list_cap(&serde_json::json!({"query": "abc"})), MAX_LIST_CAP);
+    }
+
+    #[test]
+    fn hidden_args_headless_and_port() {
+        let args = hidden_args(std::path::Path::new("/tmp/profile"));
+        assert!(args.iter().any(|a| a == "--headless=new"));
+        assert!(args.iter().any(|a| a == "--headless=new" && a.contains("headless") && a.contains("new")));
+        assert!(args.iter().any(|a| a.contains("9224")));
+        assert!(!args.iter().any(|a| a.contains("9223")));
+        assert!(args.iter().any(|a| a == "--disable-notifications"));
+        assert!(args.iter().any(|a| a == MAX_URL));
+        assert!(args.iter().any(|a| a == "--remote-debugging-address=127.0.0.1"));
+        assert!(args.iter().any(|a| a.starts_with("--user-data-dir=")));
+    }
+
+    #[test]
+    fn hidden_args_no_sandbox_flags() {
+        let args = hidden_args(std::path::Path::new("/tmp/profile"));
+        assert!(!args.iter().any(|a| a.contains("sandbox")));
+        assert!(!args.iter().any(|a| a == "--no-sandbox"));
+        assert!(!args.iter().any(|a| a == "--disable-setuid-sandbox"));
+    }
+
+    #[test]
+    fn visible_args_visible_port_no_headless() {
+        let args = visible_args(std::path::Path::new("/tmp/profile"));
+        assert!(args.iter().any(|a| a.contains("9223")));
+        assert!(!args.iter().any(|a| a.contains("9224")));
+        assert!(!args.iter().any(|a| a.contains("headless")));
+        assert!(!args.iter().any(|a| a.contains("sandbox")));
+        assert!(args.iter().any(|a| a == MAX_URL));
     }
 }
