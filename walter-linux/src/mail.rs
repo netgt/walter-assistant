@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::config::MailAccount;
 use mailparse::MailHeaderMap;
 
-/// Заголовки и UID одного письма в списке.
+/// Заголовки, UID и безопасный превью одного письма в списке.
 #[derive(Debug, Clone)]
 pub struct MailHead {
     pub uid: u32,
@@ -11,6 +11,8 @@ pub struct MailHead {
     pub subject: String,
     pub date: String,
     pub seen: bool,
+    /// Первые ~2000 байт тела письма без HTML-разметки, схлопнутые в одну строку, ≤500 символов.
+    pub preview: String,
 }
 
 fn decode_header(raw: &str) -> String {
@@ -43,7 +45,7 @@ fn base64_decode(raw: &str) -> Result<Vec<u8>, ()> {
     base64::engine::general_purpose::STANDARD.decode(raw).map_err(|_| ())
 }
 
-/// Список писем папки: UID, от кого, тема, дата, прочитано.
+/// Список писем папки: UID, от кого, тема, дата, прочитано, безопасное превью.
 pub fn list(account: &MailAccount, folder: &str, limit: u32) -> Result<Vec<MailHead>, String> {
     let client = connect(account)?;
     let mut session = client
@@ -55,8 +57,9 @@ pub fn list(account: &MailAccount, folder: &str, limit: u32) -> Result<Vec<MailH
         return Ok(Vec::new());
     }
     let from_seq = count.saturating_sub(limit) + 1;
+    // BODY.PEEK[TEXT] не помечает письмо прочитанным; <0.2000> берёт первые 2000 байт тела.
     let fetched = session
-        .fetch(format!("{from_seq}:{count}"), "(UID FLAGS ENVELOPE)")
+        .fetch(format!("{from_seq}:{count}"), "(UID FLAGS ENVELOPE BODY.PEEK[TEXT]<0.2000>)")
         .map_err(|e| format!("IMAP fetch: {e}"))?;
     let mut heads = Vec::new();
     for message in fetched.iter() {
@@ -77,7 +80,11 @@ pub fn list(account: &MailAccount, folder: &str, limit: u32) -> Result<Vec<MailH
             .map(|d| String::from_utf8_lossy(d).to_string())
             .unwrap_or_default();
         let seen = message.flags().iter().any(|f| f.to_string() == "\\Seen");
-        heads.push(MailHead { uid, from, subject, date, seen });
+        let preview = message
+            .text()
+            .map(|bytes| clean_preview(&String::from_utf8_lossy(bytes)))
+            .unwrap_or_default();
+        heads.push(MailHead { uid, from, subject, date, seen, preview });
     }
     session.logout().ok();
     Ok(heads)
@@ -215,6 +222,20 @@ fn cap(text: &str, max: usize) -> String {
     out
 }
 
+/// Безопасное превью тела письма: снимает HTML-разметку, схлопывает пробелы и
+/// обрезает до `max` символов. Исходник уже ограничен BODY.PEEK[TEXT]<0.2000>.
+fn clean_preview(raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    let looks_html = lower.contains("<html")
+        || lower.contains("<body")
+        || lower.contains("<div")
+        || lower.contains("<p")
+        || lower.contains("<br");
+    let text = if looks_html { strip_tags(raw) } else { raw.to_string() };
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(500).collect()
+}
+
 /// Чтение почты из стандартных файлов (mbox-подобные не поддерживаются; заглушка для тестов конфигурации).
 pub fn accounts_from_config(raw: &str) -> Vec<MailAccount> {
     serde_json::from_str(raw).unwrap_or_default()
@@ -274,5 +295,44 @@ mod tests {
         let raw = b"Content-Type: multipart/alternative; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nplain body\r\n--x\r\nContent-Type: text/html\r\n\r\n<b>html</b>\r\n--x--\r\n";
         let parsed = mailparse::parse_mail(raw).unwrap();
         assert_eq!(body_text(&parsed), "plain body");
+    }
+
+    #[test]
+    fn mailhead_has_preview_field() {
+        let head = MailHead {
+            uid: 42,
+            from: "sender@example.org".to_string(),
+            subject: "Тема".to_string(),
+            date: "1 Jan 2026".to_string(),
+            seen: false,
+            preview: "короткий текст письма".to_string(),
+        };
+        assert_eq!(head.uid, 42);
+        assert_eq!(head.preview, "короткий текст письма");
+    }
+
+    #[test]
+    fn preview_strips_html_and_collapses_whitespace() {
+        let raw = "<html><body><p>Привет&nbsp; <b>мир</b>!</p><script>bad()</script></body></html>";
+        let preview = clean_preview(raw);
+        assert!(preview.contains("Привет мир"));
+        assert!(!preview.contains("script"));
+        assert!(!preview.contains("bad()"));
+        assert!(!preview.contains('<'));
+    }
+
+    #[test]
+    fn preview_caps_to_500_chars() {
+        let long = "a".repeat(2000);
+        let preview = clean_preview(&long);
+        assert_eq!(preview.chars().count(), 500);
+    }
+
+    #[test]
+    fn preview_keeps_plain_text() {
+        let raw = "Обычный текст без разметки с  переносами\nи лишними пробелами.";
+        let preview = clean_preview(raw);
+        assert!(preview.contains("Обычный текст"));
+        assert!(!preview.contains('\n'));
     }
 }

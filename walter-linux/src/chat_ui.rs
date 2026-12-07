@@ -270,6 +270,80 @@ fn attach_blink_css(label: &gtk::Label) {
         .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
+/// Общий label карточки данных: перенос, выделение и фиксированная
+/// межстрочная высота. Ширина ограничена, чтобы строка переносилась в карточке.
+fn card_label(class: &str, line_height: i32) -> gtk::Label {
+    let label = gtk::Label::new(None);
+    label.add_css_class(class);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.set_selectable(true);
+    label.connect_map(|label| label.select_region(0, 0));
+    chat_links::set_line_height(&label, line_height);
+    label.set_xalign(0.0);
+    label.set_max_width_chars(72);
+    label
+}
+
+/// Склеивает непустые части разделителем (для подзаголовков карточек).
+fn join_nonempty(parts: &[&str], sep: &str) -> String {
+    let mut out = String::new();
+    for part in parts.iter().filter(|part| !part.trim().is_empty()) {
+        if !out.is_empty() {
+            out.push_str(sep);
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// Раскрывающаяся карточка данных: rounded surface, header-кнопка со скрытым
+/// телом и текстовый chevron, поворачивающийся при раскрытии. Визуальные стили
+/// (surface, padding, цвета) задаёт CSS классов `walter-data-card*`.
+fn disclosure_card(content: gtk::Box, body: gtk::Label) -> gtk::Box {
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.add_css_class("walter-data-card");
+    root.set_halign(gtk::Align::Fill);
+    root.set_hexpand(true);
+    root.set_overflow(gtk::Overflow::Visible);
+    let expanded = Rc::new(Cell::new(false));
+
+    let chevron = gtk::Label::new(Some("▸"));
+    chevron.add_css_class("walter-data-card-chevron");
+    chevron.set_halign(gtk::Align::Center);
+    chevron.set_valign(gtk::Align::Center);
+    chat_links::set_line_height(&chevron, 16);
+
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    header.set_halign(gtk::Align::Fill);
+    header.set_valign(gtk::Align::Center);
+    content.set_hexpand(true);
+    header.append(&content);
+    header.append(&chevron);
+
+    let header_button = gtk::Button::new();
+    header_button.set_has_frame(false);
+    header_button.set_halign(gtk::Align::Fill);
+    header_button.set_overflow(gtk::Overflow::Visible);
+    header_button.set_child(Some(&header));
+
+    root.append(&header_button);
+    root.append(&body);
+
+    header_button.connect_clicked({
+        let body = body.clone();
+        let chevron = chevron.clone();
+        move |_| {
+            let next = !expanded.get();
+            expanded.set(next);
+            body.set_visible(next);
+            chevron.set_text(if next { "▾" } else { "▸" });
+        }
+    });
+
+    root
+}
+
 /// Лента сообщений: баблы пользователя и шаги модели в стиле DSH.
 #[derive(Clone)]
 pub struct Transcript {
@@ -435,6 +509,100 @@ impl Transcript {
             self.container.append(&copy);
             chat_links::append_time_caption(&self.container, time);
         });
+    }
+
+    /// Группа карточек писем (disclosure): unread-маркер, тема, отправитель/дата,
+    /// аккаунт/папка; внутри — preview. Одна подпись времени на всю группу.
+    pub fn mail_cards_at(&self, items: &[crate::ui_event::MailCardData], time: &str) {
+        if items.is_empty() {
+            return;
+        }
+        for item in items {
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            content.set_halign(gtk::Align::Start);
+
+            let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            title_row.set_halign(gtk::Align::Start);
+            if !item.seen {
+                let unread = gtk::Label::new(Some("●"));
+                unread.add_css_class("walter-data-card-unread");
+                unread.set_valign(gtk::Align::Start);
+                chat_links::set_line_height(&unread, 22);
+                title_row.append(&unread);
+            }
+            let title = card_label("walter-data-card-title", 22);
+            title.set_text(&item.subject);
+            title_row.append(&title);
+            content.append(&title_row);
+
+            let from_date = join_nonempty(&[item.from.as_str(), item.date.as_str()], " · ");
+            if !from_date.is_empty() {
+                let subtitle = card_label("walter-data-card-subtitle", 19);
+                subtitle.set_text(&from_date);
+                content.append(&subtitle);
+            }
+
+            let account_folder = join_nonempty(&[item.account.as_str(), item.folder.as_str()], " / ");
+            if !account_folder.is_empty() {
+                let meta = card_label("walter-data-card-subtitle", 19);
+                meta.set_text(&account_folder);
+                content.append(&meta);
+            }
+
+            let body = card_label("walter-data-card-body", 21);
+            body.set_text(&item.preview);
+            body.set_visible(false);
+
+            self.container.append(&disclosure_card(content, body));
+        }
+        chat_links::append_time_caption(&self.container, time);
+    }
+
+    /// Группа карточек календаря (disclosure): название, начало–конец, место,
+    /// весь день/повтор; внутри — описание. Одна подпись времени на всю группу.
+    pub fn calendar_cards_at(&self, items: &[crate::ui_event::CalendarCardData], time: &str) {
+        if items.is_empty() {
+            return;
+        }
+        for item in items {
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            content.set_halign(gtk::Align::Start);
+
+            let title = card_label("walter-data-card-title", 22);
+            title.set_text(&item.title);
+            content.append(&title);
+
+            let range = join_nonempty(&[item.start.as_str(), item.end.as_str()], " – ");
+            if !range.is_empty() {
+                let subtitle = card_label("walter-data-card-subtitle", 19);
+                subtitle.set_text(&range);
+                content.append(&subtitle);
+            }
+
+            let mut meta_parts: Vec<&str> = Vec::new();
+            if !item.location.trim().is_empty() {
+                meta_parts.push(item.location.as_str());
+            }
+            if item.all_day {
+                meta_parts.push("весь день");
+            }
+            if item.recurring {
+                meta_parts.push("повторяется");
+            }
+            let meta = join_nonempty(&meta_parts, " · ");
+            if !meta.is_empty() {
+                let meta_label = card_label("walter-data-card-subtitle", 19);
+                meta_label.set_text(&meta);
+                content.append(&meta_label);
+            }
+
+            let body = card_label("walter-data-card-body", 21);
+            body.set_text(&item.description);
+            body.set_visible(false);
+
+            self.container.append(&disclosure_card(content, body));
+        }
+        chat_links::append_time_caption(&self.container, time);
     }
 
     /// Разделитель дня в истории: аккуратный центрированный вторичный label.

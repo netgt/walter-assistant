@@ -684,7 +684,12 @@ fn run_tool(executable: &Path, cwd: &str, request_json: &str, timeout: Duration)
         return Err("пустой stdout: инструмент не вернул JSON-ответ".to_string());
     }
     match serde_json::from_str::<ToolResponse>(trimmed) {
-        Ok(resp) if resp.ok => Ok(response_data_to_string(&resp.data)),
+        Ok(resp) if resp.ok => {
+            if let Some(request) = response_ui_request(&resp.data) {
+                crate::ui_event::push(request);
+            }
+            Ok(response_data_to_string(&resp.data))
+        }
         Ok(resp) => {
             let err = resp.error.as_deref().unwrap_or("ok=false без error");
             Err(format!("инструмент вернул ошибку: {err}{}", stderr_suffix(&stderr_bytes)))
@@ -700,7 +705,23 @@ fn response_data_to_string(data: &Value) -> String {
     match data {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),
+        Value::Object(object) => object
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| Value::Object(object.clone()).to_string()),
         other => other.to_string(),
+    }
+}
+
+fn response_ui_request(data: &Value) -> Option<crate::ui_event::UiRequest> {
+    let ui = data.get("ui")?;
+    let kind = ui.get("kind")?.as_str()?;
+    let items = ui.get("items").cloned().unwrap_or_else(|| Value::Array(Vec::new()));
+    match kind {
+        "mail_cards" => serde_json::from_value(items).ok().map(crate::ui_event::UiRequest::MailCards),
+        "calendar_cards" => serde_json::from_value(items).ok().map(crate::ui_event::UiRequest::CalendarCards),
+        _ => None,
     }
 }
 
@@ -1014,5 +1035,24 @@ printf 'some stderr line\n' >&2
         assert!(report.contains("missing.sh"), "{report}");
         assert!(report.contains("НЕ найден"), "{report}");
         assert!(report.contains("check"), "{report}");
+    }
+
+    #[test]
+    fn structured_response_separates_model_text_and_cards() {
+        let data = serde_json::json!({
+            "text":"Письма получены",
+            "ui":{"kind":"mail_cards","items":[{
+                "account":"test","folder":"INBOX","uid":1,"date":"today",
+                "from":"sender@example.com","subject":"Fixture","seen":false,"preview":"Text"
+            }]}
+        });
+        assert_eq!(response_data_to_string(&data), "Письма получены");
+        match response_ui_request(&data).unwrap() {
+            crate::ui_event::UiRequest::MailCards(items) => {
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].uid, 1);
+            }
+            _ => panic!("wrong UI request"),
+        }
     }
 }
