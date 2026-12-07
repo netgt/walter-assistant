@@ -1,5 +1,5 @@
 pkgname=('walter-linux' 'walter-linux-tools' 'walter-linux-cli')
-pkgver=0.24.1
+pkgver=0.25.0
 pkgrel=1
 pkgdesc="Walter — модульный персональный агент для Linux"
 arch=('x86_64')
@@ -49,6 +49,7 @@ package_walter-linux() {
   install -Dm644 EXTERNAL-TOOLS.md "$pkgdir/usr/share/doc/walter-linux/EXTERNAL-TOOLS.md"
   install -Dm644 DSH-IMPORT.md "$pkgdir/usr/share/doc/walter-linux/DSH-IMPORT.md"
   install -Dm644 MAX-WEB.md "$pkgdir/usr/share/doc/walter-linux/MAX-WEB.md"
+  install -Dm644 BACKGROUND-EVENTS.md "$pkgdir/usr/share/doc/walter-linux/BACKGROUND-EVENTS.md"
 }
 
 package_walter-linux-tools() {

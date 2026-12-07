@@ -117,6 +117,7 @@ fn render_event(state: &mut RunState, event: &UiEvent) -> Render {
         }
         UiEvent::OpenUrl(url) => Render::Line(format!("Открыть: {url}")),
         UiEvent::Incoming(text) => Render::Line(format!("Входящее: {text}")),
+        UiEvent::BackgroundEvent { event } => Render::Line(format!("Фоновое событие [{}]\n{}", event.source, event.text)),
         UiEvent::MailCards { items } => format_mail_cards(items),
         UiEvent::CalendarCards { items } => format_calendar_cards(items),
         UiEvent::BusyState { .. } => Render::None,

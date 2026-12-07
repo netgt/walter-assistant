@@ -4,6 +4,16 @@
 
 ## Статус
 
+v0.25.0 — скрытый MAX Web и постоянные Home events:
+
+- Google Drive settings больше не содержит никакого user-facing legacy-token сообщения/поля;
+- MAX после QR использует persistent hidden Chromium CDP9224; visible9223 автоматически закрывается после готовности; list/read/status/send/poll без окна;
+- live: visible=false, hidden=true, list=12 rows, poll работает; MAX 16 unit tests;
+- Walter не слушает и не ретранслирует системные уведомления других приложений; события только собственных background tools;
+- каждое background event сохраняется в Home history как `background_event`, создаёт системное уведомление и disclosure card только в Home;
+- offline queue дедуплицируется против Home history; активные сторонние беседы не получают события;
+- новый BACKGROUND-EVENTS.md; Privacy audit и core/tools/cli Release с SHA256.
+
 v0.24.1:
 
 - `gdrive_settings` явно сообщает: rclone OAuth настроен, legacy `google_drive_token` не используется;

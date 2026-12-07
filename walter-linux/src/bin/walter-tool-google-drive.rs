@@ -274,7 +274,7 @@ fn gdrive_status(_args: &Value) -> Result<Value, String> {
     let count = stdout.lines().filter(|l| !l.trim().is_empty()).count();
     let text = format!(
         "Google Drive настроен через rclone OAuth: remote wdrive, доступ работает. \
-         Legacy google_drive_token не используется и не нужен. Папок в корне My Drive: {count}. \
+         Папок в корне My Drive: {count}. \
          Пустой корень не означает ошибку авторизации; Shared with me и Shared drives не входят в этот список."
     );
     Ok(serde_json::json!({
@@ -282,7 +282,6 @@ fn gdrive_status(_args: &Value) -> Result<Value, String> {
         "ready": true,
         "count": count,
         "backend": "rclone",
-        "legacy_token_required": false,
     }))
 }
 

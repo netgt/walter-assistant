@@ -21,6 +21,7 @@ pub enum UiEvent {
     Reply { query: String, reply: String },
     ConversationSwitched { name: String, history: Vec<crate::history::Entry> },
     Incoming(String),
+    BackgroundEvent { event: crate::ui_event::BackgroundEventData },
     Error(String),
     OpenUrl(String),
     MailCards { items: Vec<crate::ui_event::MailCardData> },
@@ -128,6 +129,11 @@ impl EventQueue {
 }
 
 type Clients = Arc<Mutex<Vec<Arc<Mutex<UnixStream>>>>>;
+
+fn is_home_background_event(event: &UiEvent) -> bool {
+    matches!(event, UiEvent::Scoped { conversation, event }
+        if conversation == "Home" && matches!(event.as_ref(), UiEvent::BackgroundEvent { .. }))
+}
 
 fn canonical_conversation_name(name: &str) -> String {
     let slug = crate::conversations::ConversationStore::sanitize(name.trim());
@@ -248,7 +254,40 @@ impl ConversationPool {
             let _ = store.save_with_workspace("Home", guard.snapshot_for_resume(), history.clone(), &guard.workspace, guard.workspace_explicit);
             history
         } else if let Ok(saved) = store.load("Home") {
-            let mut history = saved.history;
+            let live = self.live_history("Home");
+            let mut history = live.lock().unwrap_or_else(|e| e.into_inner()).entries.clone();
+            if history.is_empty() {
+                history = saved.history;
+            }
+            history.push(entry);
+            let _ = store.save_with_workspace("Home", saved.msgs, history.clone(), &saved.workspace, saved.workspace_explicit);
+            history
+        } else {
+            vec![entry]
+        };
+        let live = self.live_history("Home");
+        live.lock().unwrap_or_else(|e| e.into_inner()).entries = history;
+    }
+
+    fn note_background_in_home(&mut self, event: &crate::ui_event::BackgroundEventData) {
+        let entry = crate::history::Entry {
+            role: "background_event".to_string(),
+            content: serde_json::to_string(event).unwrap_or_else(|_| "{}".to_string()),
+            at: event.at.clone(),
+        };
+        let store = crate::conversations::ConversationStore::new();
+        let home = self.agent("Home");
+        let history = if let Ok(mut guard) = home.try_lock() {
+            guard.history.entries.push(entry.clone());
+            let history = guard.history.entries.clone();
+            let _ = store.save_with_workspace("Home", guard.snapshot_for_resume(), history.clone(), &guard.workspace, guard.workspace_explicit);
+            history
+        } else if let Ok(saved) = store.load("Home") {
+            let live = self.live_history("Home");
+            let mut history = live.lock().unwrap_or_else(|e| e.into_inner()).entries.clone();
+            if history.is_empty() {
+                history = saved.history;
+            }
             history.push(entry);
             let _ = store.save_with_workspace("Home", saved.msgs, history.clone(), &saved.workspace, saved.workspace_explicit);
             history
@@ -336,6 +375,7 @@ struct ExternalEventData {
 }
 
 fn deliver_external_event(
+    pool: &Arc<Mutex<ConversationPool>>,
     clients: &Clients,
     queue: &Arc<Mutex<EventQueue>>,
     source: &str,
@@ -355,8 +395,18 @@ fn deliver_external_event(
         });
         return;
     }
-    crate::background::notify(source, &text);
-    broadcast(clients, queue, UiEvent::Incoming(text));
+    let event = crate::ui_event::BackgroundEventData {
+        source: source.to_string(),
+        text,
+        at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
+    };
+    pool.lock().unwrap_or_else(|e| e.into_inner()).note_background_in_home(&event);
+    crate::background::notify(source, &event.text);
+    broadcast(
+        clients,
+        queue,
+        UiEvent::Scoped { conversation: "Home".to_string(), event: Box::new(UiEvent::BackgroundEvent { event }) },
+    );
 }
 
 struct StreamHandle {
@@ -365,6 +415,7 @@ struct StreamHandle {
 
 fn spawn_stream_tool(
     tool: &crate::external_tools::BackgroundTool,
+    pool: &Arc<Mutex<ConversationPool>>,
     clients: &Clients,
     queue: &Arc<Mutex<EventQueue>>,
 ) -> Option<StreamHandle> {
@@ -378,6 +429,7 @@ fn spawn_stream_tool(
         .ok()?;
     let stdout = child.stdout.take()?;
     let child = Arc::new(Mutex::new(child));
+    let pool = pool.clone();
     let clients = clients.clone();
     let queue = queue.clone();
     std::thread::spawn(move || {
@@ -389,7 +441,7 @@ fn spawn_stream_tool(
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     if let Ok(event) = serde_json::from_str::<crate::tool_protocol::ToolEvent>(&line) {
-                        deliver_external_event(&clients, &queue, &event.source, event.text);
+                        deliver_external_event(&pool, &clients, &queue, &event.source, event.text);
                     }
                 }
             }
@@ -398,7 +450,11 @@ fn spawn_stream_tool(
     Some(StreamHandle { child })
 }
 
-fn start_external_background(clients: Clients, queue: Arc<Mutex<EventQueue>>) {
+fn start_external_background(
+    pool: Arc<Mutex<ConversationPool>>,
+    clients: Clients,
+    queue: Arc<Mutex<EventQueue>>,
+) {
     std::thread::spawn(move || {
         let mut next_poll: std::collections::HashMap<String, std::time::Instant> = Default::default();
         let mut streams: std::collections::HashMap<String, StreamHandle> = Default::default();
@@ -428,7 +484,7 @@ fn start_external_background(clients: Clients, queue: Arc<Mutex<EventQueue>>) {
                 }
                 for tool in tools.iter().filter(|tool| tool.spec.mode == "stream") {
                     if !streams.contains_key(&tool.name) {
-                        if let Some(handle) = spawn_stream_tool(tool, &clients, &queue) {
+                        if let Some(handle) = spawn_stream_tool(tool, &pool, &clients, &queue) {
                             streams.insert(tool.name.clone(), handle);
                         }
                     }
@@ -445,7 +501,7 @@ fn start_external_background(clients: Clients, queue: Arc<Mutex<EventQueue>>) {
                     if let Some(Ok(raw)) = registry.execute(&tool.spec.action, serde_json::json!({})) {
                         if let Ok(events) = serde_json::from_str::<Vec<ExternalEventData>>(&raw) {
                             for event in events {
-                                deliver_external_event(&clients, &queue, &event.source, event.text);
+                                deliver_external_event(&pool, &clients, &queue, &event.source, event.text);
                             }
                         }
                     }
@@ -480,13 +536,17 @@ pub fn run_daemon() -> Result<(), String> {
 
     let (background_sender, background_receiver) = std::sync::mpsc::channel::<UiEvent>();
     crate::background::run_worker(background_sender);
-    start_external_background(clients.clone(), queue.clone());
+    start_external_background(pool.clone(), clients.clone(), queue.clone());
     {
+        let pool = pool.clone();
         let clients = clients.clone();
         let queue = queue.clone();
         std::thread::spawn(move || {
             while let Ok(event) = background_receiver.recv() {
-                broadcast(&clients, &queue, event);
+                match event {
+                    UiEvent::Incoming(text) => deliver_external_event(&pool, &clients, &queue, "Walter", text),
+                    other => broadcast(&clients, &queue, other),
+                }
             }
         });
     }
@@ -528,6 +588,11 @@ fn handle_client(
         Request::Subscribe => {
             let queued = queue.lock().unwrap_or_else(|e| e.into_inner()).drain();
             for event in queued {
+                // Home history уже сохранила эту карточку; повторная доставка
+                // из offline queue создала бы дубль после OpenInitialHome.
+                if is_home_background_event(&event) {
+                    continue;
+                }
                 send_event(&writer, event)?;
             }
             clients.lock().unwrap_or_else(|e| e.into_inner()).push(writer.clone());
@@ -903,5 +968,28 @@ mod tests {
         };
         assert!(is_ready_event(&event));
         assert!(!is_ready_event(&UiEvent::Status("Думаю".to_string())));
+    }
+
+    #[test]
+    fn background_event_is_scoped_to_home_and_serializable() {
+        let data = crate::ui_event::BackgroundEventData {
+            source: "Walter Test".to_string(),
+            text: "placeholder".to_string(),
+            at: "07.12.2026 17:00:00".to_string(),
+        };
+        let event = UiEvent::Scoped {
+            conversation: "Home".to_string(),
+            event: Box::new(UiEvent::BackgroundEvent { event: data }),
+        };
+        let raw = serde_json::to_string(&event).unwrap();
+        assert!(is_home_background_event(&event));
+        let restored: UiEvent = serde_json::from_str(&raw).unwrap();
+        match restored {
+            UiEvent::Scoped { conversation, event } => {
+                assert_eq!(conversation, "Home");
+                assert!(matches!(*event, UiEvent::BackgroundEvent { .. }));
+            }
+            _ => panic!("background event lost scope"),
+        }
     }
 }

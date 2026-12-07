@@ -4,7 +4,7 @@
   "actions":[
     {"name":"gdrive_setup","description":"Настроить Google Drive через браузерный rclone OAuth","usage":"пусто; refresh token остаётся в локальном rclone.conf","timeout_secs":360},
     {"name":"gdrive_status","description":"Проверить Google Drive без вывода имён файлов","usage":"пусто","timeout_secs":60},
-    {"name":"gdrive_settings","description":"Показать актуальные настройки rclone OAuth; legacy google_drive_token не используется","usage":"пусто; использовать при вопросе о настройках Google Drive","timeout_secs":60},
+    {"name":"gdrive_settings","description":"Показать актуальные настройки и состояние rclone OAuth","usage":"пусто; использовать при вопросе о настройках Google Drive","timeout_secs":60},
     {"name":"gdrive_list","description":"Список файлов Google Drive","usage":"query: путь или пусто","timeout_secs":90},
     {"name":"gdrive_read","description":"Прочитать текстовый файл Google Drive","usage":"query JSON {path}","timeout_secs":120},
     {"name":"gdrive_write","description":"Загрузить файл в Google Drive","usage":"query JSON {local,remote}","timeout_secs":120}

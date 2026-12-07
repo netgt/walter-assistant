@@ -180,7 +180,6 @@ fn run_due_tasks(config: &Config, sender: &Sender<UiEvent>) {
                 match result {
                     Ok(Outcome::Reply(reply)) => {
                         let text = format!("[Задача «{name}»]\n{reply}");
-                        notify(&name, &reply);
                         let _ = sender.send(UiEvent::Incoming(text));
                     }
                     Ok(Outcome::ConversationSwitched { .. }) | Err(_) => {
