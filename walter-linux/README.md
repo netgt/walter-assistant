@@ -4,6 +4,14 @@
 
 ## Статус
 
+v0.24.1:
+
+- `gdrive_settings` явно сообщает: rclone OAuth настроен, legacy `google_drive_token` не используется;
+- status отличает работоспособность доступа от количества папок в корне My Drive;
+- пустой list больше не представляется как ошибка и поясняет исключение Shared with me/Shared drives;
+- manifest направляет вопросы о настройках в gdrive_settings, а не в чтение legacy config;
+- реальная проверка: OAuth ready, root My Drive=0 папок; Privacy audit и core/tools/cli Release.
+
 v0.24.0 — отдельные облачные tools и soft delete:
 
 - Yandex Disk вынесен в `walter-tool-yandex-disk` и actions `yadisk_list/read/write/public`;
