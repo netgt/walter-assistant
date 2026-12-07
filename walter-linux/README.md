@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.22.2:
+
+- sender display name проходит RFC 2047 Base64/Q decode, включая Q token edge case;
+- envelope address содержит mailbox@host вместо только local part;
+- plain/HTML preview сохраняет переносы строк и абзацы, HTML block tags превращаются в текстовые строки/списки;
+- regression tests для encoded sender, Q words, plain line breaks и HTML paragraphs;
+- реальная privacy-safe проверка: 22 cards, RFC2047_SENDERS=0, FORMATTED_PREVIEWS=22, MIME_NOISE_PREVIEWS=0;
+- обновляются core+tools, Privacy audit обязателен.
+
 v0.22.1:
 
 - mail preview больше не показывает сырой MIME/boundaries/quoted-printable;
