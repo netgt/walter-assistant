@@ -108,7 +108,8 @@ impl Agent {
         reasoning: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<Outcome, String> {
         let mut schema_repairs = 0u8;
-        for _ in 0..MAX_STEPS {
+        let mut network_retries = 0u8;
+        'steps: for _ in 0..MAX_STEPS {
             if self.cancel.load(Ordering::SeqCst) {
                 return Err("Остановлено пользователем.".to_string());
             }
@@ -136,13 +137,26 @@ impl Agent {
             tokio::pin!(request);
             let content = loop {
                 tokio::select! {
-                    result = &mut request => break result?,
+                    result = &mut request => break result,
                     _ = tokio::time::sleep(Duration::from_millis(250)) => {
                         if self.cancel.load(Ordering::SeqCst) {
                             return Err("Остановлено пользователем.".to_string());
                         }
                     }
                 }
+            };
+            let content = match content {
+                Ok(content) => {
+                    network_retries = 0;
+                    content
+                }
+                Err(message) if retryable_model_transport_error(&message) && network_retries < 2 => {
+                    network_retries += 1;
+                    status(format!("Сетевая ошибка потока. Повторяю запрос {network_retries}/2 без потери контекста."));
+                    tokio::time::sleep(Duration::from_millis(500 * network_retries as u64)).await;
+                    continue 'steps;
+                }
+                Err(message) => return Err(message),
             };
             self.msgs.push(json!({"role": "assistant", "content": content}));
             let Some(action) = parse_action(&content) else {
@@ -487,6 +501,19 @@ fn parse_rename_query(query: &str) -> Result<(String, String), String> {
     Ok((old.trim().to_string(), new.trim().to_string()))
 }
 
+fn retryable_model_transport_error(message: &str) -> bool {
+    let text = message.to_lowercase();
+    text.starts_with("поток:")
+        || text.starts_with("сеть:")
+        || text.contains("error decoding response body")
+        || text.contains("http 429")
+        || text.contains("http 500")
+        || text.contains("http 502")
+        || text.contains("http 503")
+        || text.contains("http 504")
+        || text.contains("модель вернула пустой поток")
+}
+
 fn creation_request_is_only(text: &str) -> bool {
     let text = text.to_lowercase();
     ![
@@ -623,5 +650,14 @@ mod tests {
         assert!(creation_request_is_only("создай новую беседу и назови system-management"));
         assert!(!creation_request_is_only("создай беседу work, затем создай файл plan.md"));
         assert!(!creation_request_is_only("создай беседу work и напиши отчёт"));
+    }
+
+    #[test]
+    fn transport_retries_cover_sse_decode_and_not_auth_errors() {
+        assert!(retryable_model_transport_error("поток: error decoding response body"));
+        assert!(retryable_model_transport_error("HTTP 503: unavailable"));
+        assert!(retryable_model_transport_error("сеть: connection reset"));
+        assert!(!retryable_model_transport_error("HTTP 401: unauthorized"));
+        assert!(!retryable_model_transport_error("модель нарушила JSON-схему"));
     }
 }
