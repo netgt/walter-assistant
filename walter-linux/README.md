@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.21.12:
+
+- SSE `error decoding response body`, connection/network errors, HTTP 429/5xx и пустой поток получают до 2 автоматических повторов;
+- повтор использует тот же Agent context и не добавляет частичный assistant message;
+- reasoning/tool progress сохраняются; пользователю показывается понятный статус повтора;
+- auth/HTTP 4xx и ошибки схемы не повторяются как сетевые;
+- case network-manipulation: выполненные shell steps и 41 reasoning chunks сохранены, финального chat после обрыва не было;
+- 150 тестов, core-only релиз, tools-пакет не менялся.
+
 v0.21.11:
 
 - найдена фактическая причина смещения: Settings был 42×42 при Send 32×32;
