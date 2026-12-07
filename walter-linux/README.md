@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.23.1:
+
+- MAX Web selectors откалиброваны после ручного QR login по sanitized DOM без вывода личного текста;
+- chat cells `div.item button.cell`, title `h3.title`, visible-only QR; chat cells приоритетнее login words;
+- privacy-safe live check: ready/chats=14, max_list=12 rows, max_read=7 visible messages; повторный poll diff=0;
+- реальная отправка не выполнялась без отдельного получателя/подтверждения; confirm gate unit-tested;
+- CLI reasoning выводится ANSI dim+italic (NO_COLOR/WLTR_NO_COLOR отключают стиль), финальный ответ обычный и всегда отделён пустой строкой;
+- MAX Web 13 unit tests, wltr 15; core/tools/cli выпускаются с SHA256, Privacy audit обязателен.
+
 v0.23.0 — MAX Web и отдельный CLI:
 
 - Bot API manifest MAX заменён на `walter-tool-max-web`: официальный web.max.ru, persistent Chromium profile, manual QR login, loopback CDP;
