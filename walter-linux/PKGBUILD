@@ -1,5 +1,5 @@
 pkgname=('walter-linux' 'walter-linux-tools' 'walter-linux-cli')
-pkgver=0.23.1
+pkgver=0.24.0
 pkgrel=1
 pkgdesc="Walter — модульный персональный агент для Linux"
 arch=('x86_64')
@@ -53,9 +53,9 @@ package_walter-linux() {
 
 package_walter-linux-tools() {
   pkgdesc="Официальные внешние инструменты Walter: mail, Telegram, Loop, MAX, calendar, disks"
-  depends=('walter-linux' 'openssl' 'sqlite' 'chromium')
+  depends=('walter-linux' 'openssl' 'sqlite' 'chromium' 'rclone')
   cd "$startdir"
-  for tool in walter-tool-mail walter-tool-telegram walter-tool-messengers walter-tool-calendar walter-tool-disks walter-tool-max-web; do
+  for tool in walter-tool-mail walter-tool-telegram walter-tool-messengers walter-tool-calendar walter-tool-yandex-disk walter-tool-google-drive walter-tool-max-web; do
     install -Dm755 "target/release/$tool" "$pkgdir/usr/lib/walter/tools/$tool"
   done
   for manifest in packaging/tools.d/*.json; do
@@ -64,6 +64,7 @@ package_walter-linux-tools() {
   install -Dm644 README.md "$pkgdir/usr/share/doc/walter-linux-tools/README.md"
   install -Dm644 EXTERNAL-TOOLS.md "$pkgdir/usr/share/doc/walter-linux-tools/EXTERNAL-TOOLS.md"
   install -Dm644 MAX-WEB.md "$pkgdir/usr/share/doc/walter-linux-tools/MAX-WEB.md"
+  install -Dm644 CLOUD-DRIVES.md "$pkgdir/usr/share/doc/walter-linux-tools/CLOUD-DRIVES.md"
 }
 
 package_walter-linux-cli() {
