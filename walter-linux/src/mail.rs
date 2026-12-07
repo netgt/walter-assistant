@@ -11,7 +11,7 @@ pub struct MailHead {
     pub subject: String,
     pub date: String,
     pub seen: bool,
-    /// Первые ~2000 байт тела письма без HTML-разметки, схлопнутые в одну строку, ≤500 символов.
+    /// Декодированное превью ≤500 символов с сохранением строк и абзацев.
     pub preview: String,
 }
 
@@ -22,12 +22,26 @@ fn decode_header(raw: &str) -> String {
     while changed {
         changed = false;
         let Some(start) = out.find("=?") else { break };
-        let Some(end_rel) = out[start + 2..].find("?=") else { break };
-        let end = start + 2 + end_rel + 2;
+        let mut encoded_end = None;
+        for (relative, _) in out[start + 2..].match_indices("?=") {
+            let candidate = start + 2 + relative + 2;
+            let token = &out[start..candidate];
+            let parts = token.trim_start_matches("=?").trim_end_matches("?=").split('?').count();
+            if parts == 3 {
+                encoded_end = Some(candidate);
+                break;
+            }
+        }
+        let Some(end) = encoded_end else { break };
         let token = &out[start..end];
         let parts: Vec<&str> = token.trim_start_matches("=?").trim_end_matches("?=").split('?').collect();
         if parts.len() == 3 {
-            if let Ok(bytes) = base64_decode(parts[2]) {
+            let decoded = match parts[1].to_ascii_uppercase().as_str() {
+                "B" => base64_decode(parts[2]),
+                "Q" => q_word_decode(parts[2]),
+                _ => Err(()),
+            };
+            if let Ok(bytes) = decoded {
                 if let Ok(text) = String::from_utf8(bytes) {
                     out.replace_range(start..end, &text);
                     changed = true;
@@ -43,6 +57,31 @@ fn decode_header(raw: &str) -> String {
 fn base64_decode(raw: &str) -> Result<Vec<u8>, ()> {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.decode(raw).map_err(|_| ())
+}
+
+fn q_word_decode(raw: &str) -> Result<Vec<u8>, ()> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'_' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'=' if index + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).map_err(|_| ())?;
+                let value = u8::from_str_radix(hex, 16).map_err(|_| ())?;
+                out.push(value);
+                index += 3;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Список писем папки: UID, от кого, тема, дата, прочитано, безопасное превью.
@@ -70,9 +109,19 @@ pub fn list(account: &MailAccount, folder: &str, limit: u32) -> Result<Vec<MailH
             .and_then(|e| e.from.as_ref())
             .and_then(|list| list.first())
             .map(|addr| {
-                let name = String::from_utf8_lossy(addr.name.as_deref().unwrap_or(b""));
+                let name = decode_header(&String::from_utf8_lossy(addr.name.as_deref().unwrap_or(b"")));
                 let mailbox = String::from_utf8_lossy(addr.mailbox.as_deref().unwrap_or(b""));
-                format!("{name} <{mailbox}>").trim().to_string()
+                let host = String::from_utf8_lossy(addr.host.as_deref().unwrap_or(b""));
+                let address = if host.is_empty() {
+                    mailbox.to_string()
+                } else {
+                    format!("{mailbox}@{host}")
+                };
+                if name.trim().is_empty() {
+                    address
+                } else {
+                    format!("{} <{address}>", name.trim())
+                }
             })
             .unwrap_or_default();
         let subject = decode_header(&String::from_utf8_lossy(envelope.and_then(|e| e.subject.as_deref()).unwrap_or(b"")));
@@ -128,7 +177,18 @@ pub fn read_by_uid(account: &MailAccount, folder: &str, uid: u32) -> Result<Stri
 fn preview_from_raw_message(raw: &[u8]) -> String {
     mailparse::parse_mail(raw)
         .ok()
-        .map(|parsed| clean_preview(&body_text(&parsed)))
+        .map(|parsed| {
+            let mut text = String::new();
+            let mut html = String::new();
+            collect_parts(&parsed, &mut text, &mut html);
+            if !text.trim().is_empty() {
+                clean_preview(&text)
+            } else if !html.is_empty() {
+                clean_preview(&html_to_formatted_text(&html))
+            } else {
+                String::new()
+            }
+        })
         .unwrap_or_default()
 }
 
@@ -227,8 +287,39 @@ fn cap(text: &str, max: usize) -> String {
     out
 }
 
-/// Безопасное превью тела письма: снимает HTML-разметку, схлопывает пробелы и
-/// обрезает до `max` символов. Исходник уже ограничен BODY.PEEK[TEXT]<0.2000>.
+fn html_to_formatted_text(html: &str) -> String {
+    let script = regex::Regex::new(r"(?is)<script[^>]*>.*?</script>").unwrap();
+    let style = regex::Regex::new(r"(?is)<style[^>]*>.*?</style>").unwrap();
+    let html = script.replace_all(html, " ");
+    let html = style.replace_all(&html, " ");
+    let blocks = regex::Regex::new(r"(?i)</?(?:p|div|tr|table|section|article|h[1-6]|blockquote|ul|ol)[^>]*>").unwrap();
+    let breaks = regex::Regex::new(r"(?i)<br\s*/?>").unwrap();
+    let items = regex::Regex::new(r"(?i)<li[^>]*>").unwrap();
+    let html = blocks.replace_all(&html, "\n");
+    let html = breaks.replace_all(&html, "\n");
+    let html = items.replace_all(&html, "\n• ");
+    strip_tags_raw(&html)
+}
+
+fn strip_tags_raw(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&")
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+}
+
+/// Превью сохраняет строки и абзацы, но нормализует пробелы и ограничено 500 символами.
 fn clean_preview(raw: &str) -> String {
     let lower = raw.to_lowercase();
     let looks_html = lower.contains("<html")
@@ -236,9 +327,27 @@ fn clean_preview(raw: &str) -> String {
         || lower.contains("<div")
         || lower.contains("<p")
         || lower.contains("<br");
-    let text = if looks_html { strip_tags(raw) } else { raw.to_string() };
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.chars().take(500).collect()
+    let text = if looks_html { html_to_formatted_text(raw) } else { raw.to_string() };
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::new();
+    let mut previous_blank = false;
+    for line in normalized.lines() {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.is_empty() {
+            if !out.is_empty() && !previous_blank {
+                out.push('\n');
+            }
+            previous_blank = true;
+        } else {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&line);
+            out.push('\n');
+            previous_blank = false;
+        }
+    }
+    out.trim().chars().take(500).collect()
 }
 
 /// Чтение почты из стандартных файлов (mbox-подобные не поддерживаются; заглушка для тестов конфигурации).
@@ -264,6 +373,14 @@ mod tests {
     fn decodes_plain_and_encoded_mixed() {
         let raw = "Письмо =?UTF-8?B?0J/RgNC40LLQtdGC?=";
         assert_eq!(decode_header(raw), "Письмо Привет");
+    }
+
+    #[test]
+    fn decodes_rfc2047_sender_display_name() {
+        let raw = "=?utf-8?B?0KHQtdGA0LLQuNGBINCf0L7Rh9GC0LA=?=";
+        assert_eq!(decode_header(raw), "Сервис Почта");
+        let q = "=?UTF-8?Q?=D0=9F=D1=80=D0=B8=D0=B2=D0=B5=D1=82?=";
+        assert_eq!(decode_header(q), "Привет");
     }
 
     #[test]
@@ -345,10 +462,15 @@ mod tests {
     }
 
     #[test]
-    fn preview_keeps_plain_text() {
-        let raw = "Обычный текст без разметки с  переносами\nи лишними пробелами.";
+    fn preview_keeps_plain_text_line_breaks() {
+        let raw = "Обычный текст с  пробелами\nи переносом строки.";
         let preview = clean_preview(raw);
-        assert!(preview.contains("Обычный текст"));
-        assert!(!preview.contains('\n'));
+        assert_eq!(preview, "Обычный текст с пробелами\nи переносом строки.");
+    }
+
+    #[test]
+    fn preview_preserves_html_paragraphs() {
+        let preview = clean_preview("<p>Первая строка</p><p>Вторая строка</p>");
+        assert!(preview.contains("Первая строка\n\nВторая строка"), "{preview}");
     }
 }
