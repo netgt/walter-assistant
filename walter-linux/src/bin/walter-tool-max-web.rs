@@ -48,23 +48,8 @@ const TITLE_CAP: usize = 120;
 /// Предел длины превью чата.
 const PREVIEW_CAP: usize = 200;
 
-/// Generic-селекторы элементов чатов в левой колонке web.max.ru.
-/// Набор намеренно широкий и требует калибровки под реальный DOM.
-const CHAT_SELECTORS: &str = concat!(
-    "[role=\"button\"],",
-    "a[href],",
-    "[data-testid],",
-    "[class*=\"chat\"],",
-    "[class*=\"Chat\"],",
-    "[class*=\"dialog\"],",
-    "[class*=\"Dialog\"],",
-    "[class*=\"conversation\"],",
-    "[class*=\"Conversation\"],",
-    "[class*=\"peer\"],",
-    "[class*=\"Peer\"],",
-    "[class*=\"im_dialog\"],",
-    "[class*=\"im-chat\"]"
-);
+/// Стабильные chat cells текущего MAX Web (Svelte `div.item > button.cell`).
+const CHAT_SELECTORS: &str = "div.item button.cell";
 
 /// Generic-селекторы поля ввода сообщения.
 const INPUT_SELECTORS: &str = concat!(
@@ -155,9 +140,9 @@ fn max_status() -> Result<Value, String> {
         session.close().await;
 
         let text = if status == "ready" {
-            "MAX Web: ready (вход выполнен).".to_string()
+            format!("MAX Web: ready (вход выполнен; chats={}).", signals.chats)
         } else {
-            "MAX Web: login required (нужен вход по QR). Запусти max_login.".to_string()
+            format!("MAX Web: login required (qr={}, login_words={}, chats={}). Запусти max_login.", signals.qr, signals.login_words, signals.chats)
         };
         Ok(tool_runtime::text(text))
     })
@@ -439,8 +424,9 @@ fn chat_scan_js() -> String {
     const raw = ((el.innerText || el.textContent) || '').replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').trim();
     if (!raw || raw.length > 400) continue;
     const lines = raw.split('\n').map(function(s){return s.trim();}).filter(Boolean);
-    const title = (lines[0] || raw).slice(0, 120);
-    const preview = lines.slice(1).join(' ').slice(0, 200);
+    const titleNode = el.querySelector('h3.title');
+    const title = (((titleNode && titleNode.innerText) || lines[0] || raw).trim()).slice(0, 120);
+    const preview = lines.filter(function(s){return s !== title;}).join(' ').slice(0, 200);
     if (!title) continue;
     const key = title + '\u0001' + preview;
     if (seen.has(key)) continue;
@@ -461,9 +447,9 @@ fn status_scan_js() -> String {
   const b = document.body;
   const text = b ? (b.innerText || b.textContent || '') : '';
   const lower = text.toLowerCase();
-  const qr = !!document.querySelector('canvas, [class*="qr"], [class*="QR"], [class*="qrcode"], [class*="qr-code"]');
+  const qr = Array.from(document.querySelectorAll('canvas, [class*="qr"], [class*="QR"], [class*="qrcode"], [class*="qr-code"]')).some(function(e){const r=e.getBoundingClientRect();const s=getComputedStyle(e);return r.width>40&&r.height>40&&s.visibility!=='hidden'&&s.display!=='none'&&Number(s.opacity||1)>0.05;});
   const login_words = /(войти|авториз|вход|логин|войдите|log in|sign in|отсканиру|сканиру|scan qr|qr[- ]?код|qr code)/i.test(lower);
-  const chats = document.querySelectorAll(SELS).length;
+  const chats = Array.from(document.querySelectorAll(SELS)).filter(function(e){const r=e.getBoundingClientRect();return r.width>=40&&r.height>=16;}).length;
   return { qr: qr, login_words: login_words, chats: chats };
 })()"#
         .replace("__SELECTORS__", &sels)
@@ -544,10 +530,10 @@ struct Snapshot {
 
 /// Классификация состояния входа по сигналам DOM.
 fn classify_status(s: &StatusSignals) -> &'static str {
-    if s.qr || s.login_words {
-        "login_required"
-    } else if s.chats > 0 {
+    if s.chats > 0 {
         "ready"
+    } else if s.qr || s.login_words {
+        "login_required"
     } else {
         "login_required"
     }
@@ -814,6 +800,7 @@ mod tests {
         assert_eq!(classify_status(&StatusSignals { qr: true, login_words: false, chats: 0 }), "login_required");
         assert_eq!(classify_status(&StatusSignals { qr: false, login_words: true, chats: 0 }), "login_required");
         assert_eq!(classify_status(&StatusSignals { qr: false, login_words: false, chats: 5 }), "ready");
+        assert_eq!(classify_status(&StatusSignals { qr: true, login_words: true, chats: 3 }), "ready");
         assert_eq!(classify_status(&StatusSignals { qr: false, login_words: false, chats: 0 }), "login_required");
     }
 
@@ -888,8 +875,8 @@ mod tests {
         assert!(!MESSAGE_SELECTORS.is_empty());
         // Селекторы должны кодироваться как валидный JSON-строковый литерал (для JS).
         assert!(serde_json::from_str::<Value>(&serde_json::to_string(CHAT_SELECTORS).unwrap()).is_ok());
-        assert!(CHAT_SELECTORS.contains("role"));
-        assert!(CHAT_SELECTORS.contains("chat"));
+        assert!(CHAT_SELECTORS.contains("button.cell"));
+        assert!(CHAT_SELECTORS.contains("div.item"));
         assert!(INPUT_SELECTORS.contains("textarea"));
         assert!(INPUT_SELECTORS.contains("contenteditable"));
     }

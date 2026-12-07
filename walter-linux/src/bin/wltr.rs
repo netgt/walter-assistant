@@ -64,6 +64,8 @@ enum Render {
     Line(String),
     /// Фрагмент рассуждения: печатается без перевода строки.
     Reasoning(String),
+    /// Финальный ответ: отделяется пустой строкой после reasoning.
+    Reply(String),
     /// Сообщение об ошибке на stderr.
     Error(String),
 }
@@ -107,7 +109,7 @@ fn render_event(state: &mut RunState, event: &UiEvent) -> Render {
         UiEvent::Delta(_) => Render::None,
         UiEvent::Reply { reply, .. } => {
             state.saw_reply = true;
-            Render::Line(reply.clone())
+            Render::Reply(reply.clone())
         }
         UiEvent::Error(message) => {
             state.saw_error = true;
@@ -180,21 +182,39 @@ fn format_conversation_list(items: &[ConversationSummary]) -> String {
         .join("\n")
 }
 
-/// Стриминговый принтер: рассуждения текут без переносов, прочее — строками.
+/// Стриминговый принтер: reasoning — dim/italic, ответ — обычный и после пустой строки.
 struct Printer {
     open: bool,
+    styled: bool,
+    needs_reply_gap: bool,
+    color: bool,
 }
 
 impl Printer {
     fn new() -> Self {
-        Self { open: false }
+        Self {
+            open: false,
+            styled: false,
+            needs_reply_gap: false,
+            color: std::env::var_os("NO_COLOR").is_none()
+                && std::env::var_os("WLTR_NO_COLOR").is_none(),
+        }
+    }
+
+    fn close_reasoning(&mut self) {
+        if self.open {
+            if self.color && self.styled {
+                print!("\x1b[0m");
+            }
+            println!();
+            self.open = false;
+            self.styled = false;
+            self.needs_reply_gap = true;
+        }
     }
 
     fn line(&mut self, text: &str) {
-        if self.open {
-            println!();
-            self.open = false;
-        }
+        self.close_reasoning();
         println!("{text}");
         let _ = io::stdout().flush();
     }
@@ -203,25 +223,36 @@ impl Printer {
         if text.is_empty() {
             return;
         }
+        if self.color && !self.open {
+            print!("\x1b[2;3m");
+            self.styled = true;
+        }
         print!("{text}");
         self.open = true;
         let _ = io::stdout().flush();
     }
 
-    fn error(&mut self, text: &str) {
-        if self.open {
+    fn reply(&mut self, text: &str) {
+        self.close_reasoning();
+        if self.needs_reply_gap {
             println!();
-            self.open = false;
+            self.needs_reply_gap = false;
         }
+        if self.color {
+            print!("\x1b[0m");
+        }
+        println!("{text}");
+        let _ = io::stdout().flush();
+    }
+
+    fn error(&mut self, text: &str) {
+        self.close_reasoning();
         eprintln!("{text}");
         let _ = io::stderr().flush();
     }
 
     fn finish(&mut self) {
-        if self.open {
-            println!();
-            self.open = false;
-        }
+        self.close_reasoning();
         let _ = io::stdout().flush();
     }
 }
@@ -253,6 +284,7 @@ fn run_query(conversation: &str, query: &str) -> i32 {
         match render_event(&mut state, &event) {
             Render::None => {}
             Render::Line(text) => printer.line(&text),
+            Render::Reply(text) => printer.reply(&text),
             Render::Reasoning(text) => printer.fragment(&text),
             Render::Error(text) => printer.error(&text),
         }
@@ -387,7 +419,7 @@ mod tests {
             query: "вопрос".into(),
             reply: "ответ".into(),
         };
-        assert_eq!(render_event(&mut state, &event), Render::Line("ответ".into()));
+        assert_eq!(render_event(&mut state, &event), Render::Reply("ответ".into()));
         assert!(state.saw_reply);
     }
 
@@ -493,5 +525,16 @@ mod tests {
         assert!(text.contains("Home"), "Home должен быть в списке: {text}");
         assert!(text.contains("work"), "work должен быть в списке: {text}");
         assert!(text.contains('\t'), "имя и дата разделены табом: {text}");
+    }
+
+    #[test]
+    fn printer_separates_reasoning_from_reply() {
+        let mut printer = Printer { open: false, styled: false, needs_reply_gap: false, color: false };
+        printer.fragment("рассуждение");
+        printer.line("Шаг инструмента");
+        assert!(printer.needs_reply_gap);
+        printer.reply("Ответ");
+        assert!(!printer.open);
+        assert!(!printer.needs_reply_gap);
     }
 }
