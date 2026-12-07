@@ -34,6 +34,7 @@ fn handle(action: &str, args: &Value) -> Result<Value, String> {
     match action {
         "gdrive_setup" => gdrive_setup(args),
         "gdrive_status" => gdrive_status(args),
+        "gdrive_settings" => gdrive_status(args),
         "gdrive_list" => gdrive_list(args),
         "gdrive_read" => gdrive_read(args),
         "gdrive_write" => gdrive_write(args),
@@ -271,10 +272,17 @@ fn gdrive_status(_args: &Value) -> Result<Value, String> {
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let count = stdout.lines().filter(|l| !l.trim().is_empty()).count();
+    let text = format!(
+        "Google Drive настроен через rclone OAuth: remote wdrive, доступ работает. \
+         Legacy google_drive_token не используется и не нужен. Папок в корне My Drive: {count}. \
+         Пустой корень не означает ошибку авторизации; Shared with me и Shared drives не входят в этот список."
+    );
     Ok(serde_json::json!({
-        "text": format!("Google Drive готов: {count} папок в корне."),
+        "text": text,
         "ready": true,
         "count": count,
+        "backend": "rclone",
+        "legacy_token_required": false,
     }))
 }
 
@@ -352,7 +360,7 @@ fn format_ls(items: &[LsItem], path: &str) -> String {
     let location = if path.is_empty() { "/".to_string() } else { format!("/{path}") };
     let total = items.len();
     if total == 0 {
-        return format!("GOOGLE DRIVE ({location}): пусто.");
+        return format!("GOOGLE DRIVE ({location}): пусто в My Drive. Это не ошибка OAuth; Shared with me и Shared drives не включены в этот список.");
     }
     let mut lines: Vec<String> = Vec::with_capacity(items.len().min(MAX_LIST_ITEMS));
     for item in items.iter().take(MAX_LIST_ITEMS) {
