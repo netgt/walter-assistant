@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.25.1:
+
+- внешние письма, Telegram/MAX messages и другие app updates больше не становятся ни системными уведомлениями, ни картами Walter;
+- external poll/stream продолжает cursor/state и on-demand работу, но updates не поступают в UI;
+- системное уведомление + постоянная Home card создаются только для результата внутренней задачи/запланированного анализа Walter;
+- scheduler dispatch не применяет внешние event filters к результату собственной задачи;
+- домашние `/home/netgt/src`, `walter-cef`, `walter_demo.sh` удалены как ненужные;
+- regression tests и Privacy audit, core/tools/cli Release с SHA256.
+
 v0.25.0 — скрытый MAX Web и постоянные Home events:
 
 - Google Drive settings больше не содержит никакого user-facing legacy-token сообщения/поля;

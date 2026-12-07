@@ -135,6 +135,10 @@ fn is_home_background_event(event: &UiEvent) -> bool {
         if conversation == "Home" && matches!(event.as_ref(), UiEvent::BackgroundEvent { .. }))
 }
 
+fn is_walter_task_event(text: &str) -> bool {
+    text.starts_with("[Задача «")
+}
+
 fn canonical_conversation_name(name: &str) -> String {
     let slug = crate::conversations::ConversationStore::sanitize(name.trim());
     if slug == "home" { "Home".to_string() } else { slug }
@@ -368,40 +372,22 @@ fn broadcast(clients: &Clients, queue: &Arc<Mutex<EventQueue>>, event: UiEvent) 
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct ExternalEventData {
-    source: String,
-    text: String,
-}
-
-fn deliver_external_event(
+fn deliver_walter_task_event(
     pool: &Arc<Mutex<ConversationPool>>,
     clients: &Clients,
     queue: &Arc<Mutex<EventQueue>>,
-    source: &str,
     text: String,
 ) {
     if text.trim().is_empty() {
         return;
     }
-    let config = crate::config::Config::load();
-    let verdict = crate::filters::LocalEventClassifier::evaluate(&text, source, &config.event_filters);
-    if verdict.hide {
-        crate::filters::append_filter_log(crate::filters::FilterLogEntry {
-            at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
-            source: source.to_string(),
-            text,
-            reason: verdict.label,
-        });
-        return;
-    }
     let event = crate::ui_event::BackgroundEventData {
-        source: source.to_string(),
+        source: "Walter".to_string(),
         text,
         at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
     };
     pool.lock().unwrap_or_else(|e| e.into_inner()).note_background_in_home(&event);
-    crate::background::notify(source, &event.text);
+    crate::background::notify("Walter", &event.text);
     broadcast(
         clients,
         queue,
@@ -413,12 +399,7 @@ struct StreamHandle {
     child: Arc<Mutex<std::process::Child>>,
 }
 
-fn spawn_stream_tool(
-    tool: &crate::external_tools::BackgroundTool,
-    pool: &Arc<Mutex<ConversationPool>>,
-    clients: &Clients,
-    queue: &Arc<Mutex<EventQueue>>,
-) -> Option<StreamHandle> {
+fn spawn_stream_tool(tool: &crate::external_tools::BackgroundTool) -> Option<StreamHandle> {
     use std::process::{Command, Stdio};
     let mut child = Command::new(&tool.executable)
         .arg("--watch")
@@ -429,9 +410,6 @@ fn spawn_stream_tool(
         .ok()?;
     let stdout = child.stdout.take()?;
     let child = Arc::new(Mutex::new(child));
-    let pool = pool.clone();
-    let clients = clients.clone();
-    let queue = queue.clone();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
@@ -439,22 +417,15 @@ fn spawn_stream_tool(
             line.clear();
             match reader.read_line(&mut line) {
                 Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    if let Ok(event) = serde_json::from_str::<crate::tool_protocol::ToolEvent>(&line) {
-                        deliver_external_event(&pool, &clients, &queue, &event.source, event.text);
-                    }
-                }
+                // Внешние сообщения потребляются, но не становятся событием Walter.
+                Ok(_) => {}
             }
         }
     });
     Some(StreamHandle { child })
 }
 
-fn start_external_background(
-    pool: Arc<Mutex<ConversationPool>>,
-    clients: Clients,
-    queue: Arc<Mutex<EventQueue>>,
-) {
+fn start_external_background() {
     std::thread::spawn(move || {
         let mut next_poll: std::collections::HashMap<String, std::time::Instant> = Default::default();
         let mut streams: std::collections::HashMap<String, StreamHandle> = Default::default();
@@ -484,7 +455,7 @@ fn start_external_background(
                 }
                 for tool in tools.iter().filter(|tool| tool.spec.mode == "stream") {
                     if !streams.contains_key(&tool.name) {
-                        if let Some(handle) = spawn_stream_tool(tool, &pool, &clients, &queue) {
+                        if let Some(handle) = spawn_stream_tool(tool) {
                             streams.insert(tool.name.clone(), handle);
                         }
                     }
@@ -498,13 +469,9 @@ fn start_external_background(
                         tool.name.clone(),
                         std::time::Instant::now() + Duration::from_secs(tool.spec.interval_secs.max(5)),
                     );
-                    if let Some(Ok(raw)) = registry.execute(&tool.spec.action, serde_json::json!({})) {
-                        if let Ok(events) = serde_json::from_str::<Vec<ExternalEventData>>(&raw) {
-                            for event in events {
-                                deliver_external_event(&pool, &clients, &queue, &event.source, event.text);
-                            }
-                        }
-                    }
+                    // Poll поддерживает cursor/state инструмента; письма и сообщения
+                    // не становятся системными уведомлениями или картами Walter.
+                    let _ = registry.execute(&tool.spec.action, serde_json::json!({}));
                 }
             }
             std::thread::sleep(Duration::from_secs(2));
@@ -536,7 +503,7 @@ pub fn run_daemon() -> Result<(), String> {
 
     let (background_sender, background_receiver) = std::sync::mpsc::channel::<UiEvent>();
     crate::background::run_worker(background_sender);
-    start_external_background(pool.clone(), clients.clone(), queue.clone());
+    start_external_background();
     {
         let pool = pool.clone();
         let clients = clients.clone();
@@ -544,7 +511,10 @@ pub fn run_daemon() -> Result<(), String> {
         std::thread::spawn(move || {
             while let Ok(event) = background_receiver.recv() {
                 match event {
-                    UiEvent::Incoming(text) => deliver_external_event(&pool, &clients, &queue, "Walter", text),
+                    UiEvent::Incoming(text) if is_walter_task_event(&text) => {
+                        deliver_walter_task_event(&pool, &clients, &queue, text);
+                    }
+                    UiEvent::Incoming(_) => {}
                     other => broadcast(&clients, &queue, other),
                 }
             }
@@ -968,6 +938,8 @@ mod tests {
         };
         assert!(is_ready_event(&event));
         assert!(!is_ready_event(&UiEvent::Status("Думаю".to_string())));
+        assert!(is_walter_task_event("[Задача «test»]\nрезультат"));
+        assert!(!is_walter_task_event("Telegram «test»: message"));
     }
 
     #[test]
