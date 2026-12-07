@@ -301,7 +301,7 @@ mod tests {
     fn mailhead_has_preview_field() {
         let head = MailHead {
             uid: 42,
-            from: "sender@example.org".to_string(),
+            from: "test@example.com".to_string(),
             subject: "Тема".to_string(),
             date: "1 Jan 2026".to_string(),
             seen: false,

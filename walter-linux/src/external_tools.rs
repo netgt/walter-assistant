@@ -1043,7 +1043,7 @@ printf 'some stderr line\n' >&2
             "text":"Письма получены",
             "ui":{"kind":"mail_cards","items":[{
                 "account":"test","folder":"INBOX","uid":1,"date":"today",
-                "from":"sender@example.com","subject":"Fixture","seen":false,"preview":"Text"
+                "from":"test@example.com","subject":"Fixture","seen":false,"preview":"Text"
             }]}
         });
         assert_eq!(response_data_to_string(&data), "Письма получены");
