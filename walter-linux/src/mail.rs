@@ -57,9 +57,10 @@ pub fn list(account: &MailAccount, folder: &str, limit: u32) -> Result<Vec<MailH
         return Ok(Vec::new());
     }
     let from_seq = count.saturating_sub(limit) + 1;
-    // BODY.PEEK[TEXT] не помечает письмо прочитанным; <0.2000> берёт первые 2000 байт тела.
+    // Берём начало RFC822 целиком: так mailparse получает MIME headers и может
+    // корректно разобрать multipart/alternative и quoted-printable/base64.
     let fetched = session
-        .fetch(format!("{from_seq}:{count}"), "(UID FLAGS ENVELOPE BODY.PEEK[TEXT]<0.2000>)")
+        .fetch(format!("{from_seq}:{count}"), "(UID FLAGS ENVELOPE BODY.PEEK[]<0.12000>)")
         .map_err(|e| format!("IMAP fetch: {e}"))?;
     let mut heads = Vec::new();
     for message in fetched.iter() {
@@ -80,10 +81,7 @@ pub fn list(account: &MailAccount, folder: &str, limit: u32) -> Result<Vec<MailH
             .map(|d| String::from_utf8_lossy(d).to_string())
             .unwrap_or_default();
         let seen = message.flags().iter().any(|f| f.to_string() == "\\Seen");
-        let preview = message
-            .text()
-            .map(|bytes| clean_preview(&String::from_utf8_lossy(bytes)))
-            .unwrap_or_default();
+        let preview = message.body().map(preview_from_raw_message).unwrap_or_default();
         heads.push(MailHead { uid, from, subject, date, seen, preview });
     }
     session.logout().ok();
@@ -125,6 +123,13 @@ pub fn read_by_uid(account: &MailAccount, folder: &str, uid: u32) -> Result<Stri
         "ПИСЬМО UID={uid} (папка {folder})\nОт: {from}\nКому: {to}\nТема: {subject}\nДата: {date}\n\n{}",
         cap(&body, 60_000)
     ))
+}
+
+fn preview_from_raw_message(raw: &[u8]) -> String {
+    mailparse::parse_mail(raw)
+        .ok()
+        .map(|parsed| clean_preview(&body_text(&parsed)))
+        .unwrap_or_default()
 }
 
 fn body_text(parsed: &mailparse::ParsedMail) -> String {
@@ -295,6 +300,17 @@ mod tests {
         let raw = b"Content-Type: multipart/alternative; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nplain body\r\n--x\r\nContent-Type: text/html\r\n\r\n<b>html</b>\r\n--x--\r\n";
         let parsed = mailparse::parse_mail(raw).unwrap();
         assert_eq!(body_text(&parsed), "plain body");
+    }
+
+    #[test]
+    fn preview_decodes_multipart_quoted_printable_without_mime_noise() {
+        let raw = b"From: test@example.com\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=fixture\r\n\r\n--fixture\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<html><style>bad{color:red}</style><p>=D0=9F=D1=80=D0=B8=D0=B2=D0=B5=D1=82</p></html>\r\n--fixture--\r\n";
+        let preview = preview_from_raw_message(raw);
+        assert!(preview.contains("Привет"), "{preview}");
+        assert!(!preview.contains("Content-Type"));
+        assert!(!preview.contains("=D0"));
+        assert!(!preview.contains("fixture"));
+        assert!(!preview.contains("bad{"));
     }
 
     #[test]
