@@ -1,9 +1,9 @@
-pkgname=('walter-linux' 'walter-linux-tools')
-pkgver=0.22.2
+pkgname=('walter-linux' 'walter-linux-tools' 'walter-linux-cli')
+pkgver=0.23.0
 pkgrel=1
 pkgdesc="Walter — модульный персональный агент для Linux"
 arch=('x86_64')
-url="https://github.com/netgt/walter-linux"
+url="https://github.com/netgt/walter-assistant/tree/main/walter-linux"
 license=('MIT')
 makedepends=('rust' 'cargo' 'pkgconf')
 options=(!lto)
@@ -27,6 +27,7 @@ package_walter-linux() {
   )
   optdepends=(
     'walter-linux-tools: почта, мессенджеры, календарь и облачные диски'
+    'walter-linux-cli: командный клиент wltr'
     'alacritty: внешний терминал'
     'r7-office: просмотр DOCX/XLSX/PPTX в R7 Office'
     'gst-plugins-bad: дополнительные видеокодеки'
@@ -47,13 +48,14 @@ package_walter-linux() {
   install -Dm644 TESTING.md "$pkgdir/usr/share/doc/walter-linux/TESTING.md"
   install -Dm644 EXTERNAL-TOOLS.md "$pkgdir/usr/share/doc/walter-linux/EXTERNAL-TOOLS.md"
   install -Dm644 DSH-IMPORT.md "$pkgdir/usr/share/doc/walter-linux/DSH-IMPORT.md"
+  install -Dm644 MAX-WEB.md "$pkgdir/usr/share/doc/walter-linux/MAX-WEB.md"
 }
 
 package_walter-linux-tools() {
   pkgdesc="Официальные внешние инструменты Walter: mail, Telegram, Loop, MAX, calendar, disks"
-  depends=('walter-linux' 'openssl' 'sqlite')
+  depends=('walter-linux' 'openssl' 'sqlite' 'chromium')
   cd "$startdir"
-  for tool in walter-tool-mail walter-tool-telegram walter-tool-messengers walter-tool-calendar walter-tool-disks; do
+  for tool in walter-tool-mail walter-tool-telegram walter-tool-messengers walter-tool-calendar walter-tool-disks walter-tool-max-web; do
     install -Dm755 "target/release/$tool" "$pkgdir/usr/lib/walter/tools/$tool"
   done
   for manifest in packaging/tools.d/*.json; do
@@ -61,4 +63,13 @@ package_walter-linux-tools() {
   done
   install -Dm644 README.md "$pkgdir/usr/share/doc/walter-linux-tools/README.md"
   install -Dm644 EXTERNAL-TOOLS.md "$pkgdir/usr/share/doc/walter-linux-tools/EXTERNAL-TOOLS.md"
+  install -Dm644 MAX-WEB.md "$pkgdir/usr/share/doc/walter-linux-tools/MAX-WEB.md"
+}
+
+package_walter-linux-cli() {
+  pkgdesc="Опциональный CLI клиент Walter (wltr) для общего walterd"
+  depends=('walter-linux')
+  cd "$startdir"
+  install -Dm755 target/release/wltr "$pkgdir/usr/bin/wltr"
+  install -Dm644 CLI.md "$pkgdir/usr/share/doc/walter-linux-cli/README.md"
 }
