@@ -1,0 +1,10 @@
+{
+  "name":"yandex-disk","version":"2.0.0","protocol":"1","executable":"../tools/walter-tool-yandex-disk",
+  "description":"Yandex Disk — отдельный инструмент без Google Drive",
+  "actions":[
+    {"name":"yadisk_list","description":"Список файлов Yandex Disk","usage":"query: путь или пусто","timeout_secs":90},
+    {"name":"yadisk_read","description":"Прочитать файл Yandex Disk","usage":"query JSON {path}","timeout_secs":120},
+    {"name":"yadisk_write","description":"Загрузить файл на Yandex Disk","usage":"query JSON {local,remote}","timeout_secs":120},
+    {"name":"yadisk_public","description":"Публичная ссылка Yandex Disk","usage":"query: public_key","timeout_secs":60}
+  ]
+}

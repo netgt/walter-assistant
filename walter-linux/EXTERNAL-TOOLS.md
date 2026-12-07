@@ -101,7 +101,8 @@ Manifest:
 ## Пакеты
 
 - `walter-linux`: ядро, UI и `walterd`.
-- `walter-linux-tools`: официальные mail/Telegram/Loop/MAX/calendar/disks.
+- `walter-linux-tools`: официальные mail/Telegram/Loop/MAX Web/calendar/Yandex Disk/Google Drive (rclone).
+- `walter-linux-cli`: опциональный клиент `wltr` с общей историей `walterd`.
 
 Backend:
 

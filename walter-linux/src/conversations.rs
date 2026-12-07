@@ -272,7 +272,17 @@ impl ConversationStore {
         if !path.is_file() {
             return Err(format!("conversation not found: {slug}"));
         }
-        fs::remove_file(&path).map_err(|error| format!("cannot delete {slug}: {error}"))?;
+        let trash = self.root.join(".trash");
+        fs::create_dir_all(&trash).map_err(|error| format!("cannot create conversation trash: {error}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&trash, fs::Permissions::from_mode(0o700));
+        }
+        let stamp = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+        let archived = trash.join(format!("{stamp}-{slug}.json"));
+        fs::rename(&path, &archived)
+            .map_err(|error| format!("cannot archive {slug}: {error}"))?;
         Ok(slug)
     }
 
@@ -606,6 +616,10 @@ mod tests {
         assert_eq!(removed, "two");
 
         assert!(!temp.path().join("two.json").exists());
+        let archived: Vec<_> = fs::read_dir(temp.path().join(".trash")).unwrap()
+            .flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(archived.len(), 1);
+        assert!(archived[0].ends_with("-two.json"));
         assert!(temp.path().join("one.json").is_file());
         assert!(temp.path().join("three.json").is_file());
 

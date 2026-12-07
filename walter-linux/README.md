@@ -4,6 +4,17 @@
 
 ## Статус
 
+v0.24.0 — отдельные облачные tools и soft delete:
+
+- Yandex Disk вынесен в `walter-tool-yandex-disk` и actions `yadisk_list/read/write/public`;
+- Google Drive вынесен в `walter-tool-google-drive` и actions `gdrive_setup/status/list/read/write` через rclone 1.76+;
+- setup использует browser OAuth без собственного Google Cloud, token только в памяти setup process и isolated rclone.conf mode600, никогда не в argv/stdout/stderr;
+- rclone shared client retirement 2026 обнаруживается и сообщается безопасно; fallback — собственный OAuth client или системный Online Account/GVFS;
+- старый объединённый disks manifest/binary удалены; tools depends rclone;
+- conversation_delete/delete_all теперь перемещают snapshots в `conversations/.trash` mode700 вместо безвозвратного удаления;
+- network-manipulation восстановлена из DSH (67 entries), network возвращена пустой с прежней workspace;
+- tests: Google Drive 13, Yandex Disk 11, MAX 13, wltr 15; Privacy audit и Release core/tools/cli/SHA256.
+
 v0.23.1:
 
 - MAX Web selectors откалиброваны после ручного QR login по sanitized DOM без вывода личного текста;

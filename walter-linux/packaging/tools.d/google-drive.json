@@ -1,0 +1,11 @@
+{
+  "name":"google-drive","version":"2.0.0","protocol":"1","executable":"../tools/walter-tool-google-drive",
+  "description":"Google Drive через rclone с локальным OAuth",
+  "actions":[
+    {"name":"gdrive_setup","description":"Настроить Google Drive через браузерный rclone OAuth","usage":"пусто; refresh token остаётся в локальном rclone.conf","timeout_secs":360},
+    {"name":"gdrive_status","description":"Проверить Google Drive без вывода имён файлов","usage":"пусто","timeout_secs":60},
+    {"name":"gdrive_list","description":"Список файлов Google Drive","usage":"query: путь или пусто","timeout_secs":90},
+    {"name":"gdrive_read","description":"Прочитать текстовый файл Google Drive","usage":"query JSON {path}","timeout_secs":120},
+    {"name":"gdrive_write","description":"Загрузить файл в Google Drive","usage":"query JSON {local,remote}","timeout_secs":120}
+  ]
+}
