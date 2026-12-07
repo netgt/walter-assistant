@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.22.1:
+
+- mail preview больше не показывает сырой MIME/boundaries/quoted-printable;
+- `BODY.PEEK[TEXT]` заменён на `BODY.PEEK[]<0.12000>`, сохраняющий MIME headers;
+- preview проходит mailparse: multipart/alternative, text/plain, HTML→text, quoted-printable/base64;
+- regression test проверяет отсутствие Content-Type/=D0/boundary/CSS в preview;
+- реальная privacy-safe проверка: 18/18 previews заполнены, MIME_NOISE_PREVIEWS=0;
+- обновляются core+tools, Privacy audit обязателен.
+
 v0.22.0 — все почтовые аккаунты, рабочий CalDAV и карточки:
 
 - `mail_list` по пустому query читает все аккаунты, по индексу — один; ошибка одного аккаунта не блокирует остальные; preview до 500 chars через PEEK;
