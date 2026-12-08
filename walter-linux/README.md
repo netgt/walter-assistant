@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.26.1:
+
+- Quick Query: убраны голубой GTK focus ring, outline, shadow и цветная подложка;
+- Entry имеет чёрную рамку `#111` в фокусе и вне фокуса, caret чёрный;
+- niri rule для `dev.walter.app.quick` отключает compositor focus-ring/border только у quick window;
+- `clip-to-geometry false` убирает срез верхних углов глобальным niri radius20; GTK radius14 остаётся;
+- screenshots подтверждают чёрную рамку и целые углы; niri config валиден;
+- поведение Enter/Escape/Home и анимации не менялись; Privacy audit и Release core/tools/cli/SHA256.
+
 v0.26.0 — Quick Query:
 
 - `walter-linux --quick`: centered прозрачное frameless mini window с одним Entry, без заголовка и кнопок;

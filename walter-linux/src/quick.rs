@@ -198,15 +198,20 @@ fn build_window(app: &Application) {
     let provider = gtk::CssProvider::new();
     provider.load_from_data(
         "window.walter-quick-overlay, .walter-quick-root { background: transparent; }
-         .walter-quick-entry {
+         .walter-quick-entry,
+         .walter-quick-entry:focus,
+         .walter-quick-entry:focus-visible,
+         .walter-quick-entry:focus-within {
            background: #FFFFFF;
            color: #0F1115;
-           border: 1px solid rgba(0, 0, 0, 0.14);
+           border: 1px solid #111111;
            border-radius: 14px;
-           box-shadow: 0 12px 42px rgba(0, 0, 0, 0.20);
+           box-shadow: none;
+           outline: none;
+           background-clip: padding-box;
            padding: 12px 18px;
            font-size: 16px;
-           caret-color: #4176E6;
+           caret-color: #0F1115;
          }",
     );
     if let Some(display) = gtk::gdk::Display::default() {
