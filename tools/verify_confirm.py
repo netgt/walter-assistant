@@ -11,7 +11,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-ADB = ['/home/netgt/tc/sdk/platform-tools/adb', '-s', '10AEBR247X001QD']
+ADB = ['/home/netgt/Документы/deepseek-harness/agent-os/tc/sdk/platform-tools/adb', '-s', '10AEBR247X001QD']
 ROOT = Path(__file__).resolve().parents[1]
 SHOTS = ROOT / 'docs' / 'verify-confirm'
 OUT = ROOT / 'docs' / 'CONFIRM-VERIFY-RESULTS.tsv'

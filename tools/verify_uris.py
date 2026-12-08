@@ -6,7 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
-ADB = ['/home/netgt/tc/sdk/platform-tools/adb', '-d']
+ADB = ['/home/netgt/Документы/deepseek-harness/agent-os/tc/sdk/platform-tools/adb', '-d']
 DUMPSYS = Path('/tmp/iqoo_dumpsys_package.txt')
 LAUNCHER = Path('/tmp/iqoo_launcher.txt')
 OUT = Path(__file__).resolve().parents[1] / 'docs' / 'URI-VERIFY-RESULTS.tsv'
