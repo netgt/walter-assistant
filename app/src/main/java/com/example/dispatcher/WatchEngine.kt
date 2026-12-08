@@ -24,7 +24,6 @@ object WatchEngine {
     const val KEY_LOG = "watch_log"
     const val KEY_DISABLED = "watch_disabled"
     const val KEY_FIRED = "watch_fired"
-    const val KEY_EVALUATED = "watch_evaluated"
     const val MIN_INTERVAL_MS = 15L * 60_000
     const val MAX_LOG = 60
     const val LOG_TTL_MS = 24L * 3600_000
@@ -83,39 +82,6 @@ object WatchEngine {
             else -> null
         } ?: return false
         return alert.tools.split(Regex("[,;]")).map { it.trim() }.any { it == want }
-    }
-
-    /** Необязательный источник в watchParam: source или app (метка приложения/отправителя). */
-    fun matchesSource(alert: AlertDef, eventSource: String): Boolean {
-        val params = AlertSchedule.params(alert)
-        val expected = params.optString("source").ifBlank { params.optString("app") }.trim()
-        if (expected.isBlank()) return true
-        fun normalize(value: String): String = value.lowercase().replace('ё', 'е')
-            .replace(Regex("[^a-zа-я0-9]+"), "")
-        val actualNormalized = normalize(eventSource)
-        val expectedNormalized = normalize(expected)
-        if (expectedNormalized.length < 3) return true
-        return actualNormalized == expectedNormalized || actualNormalized.contains(expectedNormalized)
-    }
-
-    /** watchEvery ограничивает именно оценки, включая stateful, а не только предыдущий fire. */
-    fun evaluationIntervalMs(alert: AlertDef): Long =
-        if (alert.watchEvery > 0) alert.watchEvery.toLong() * 60_000 else MIN_INTERVAL_MS
-
-    fun shouldEvaluate(alert: AlertDef, now: Long, lastEvaluatedAt: Long): Boolean =
-        lastEvaluatedAt <= 0 || now - lastEvaluatedAt >= evaluationIntervalMs(alert)
-
-    @Synchronized
-    fun markEvaluated(prefs: SharedPreferences, alertId: Long, at: Long) {
-        val o = JSONObject(prefs.getString(KEY_EVALUATED, null) ?: "{}")
-        o.put(alertId.toString(), at)
-        prefs.edit().putString(KEY_EVALUATED, o.toString()).apply()
-    }
-
-    fun lastEvaluated(prefs: SharedPreferences, alertId: Long): Long {
-        val o = runCatching { JSONObject(prefs.getString(KEY_EVALUATED, null) ?: "{}") }.getOrNull()
-            ?: return 0L
-        return o.optLong(alertId.toString(), 0L)
     }
 
     fun ruleOf(alert: AlertDef): String = alert.watchRule.ifBlank { alert.instructions }
@@ -364,15 +330,13 @@ object WatchEngine {
         for (alert in alerts) {
             if (!isEnabled(alert.id, disabled)) continue
             if (!matchesChannel(alert, event.kind)) continue
-            if (!matchesSource(alert, event.source)) continue
             if (snoozed(prefs, alert.id)) continue
             val stateful = usesFileState(alert)
-            if (!shouldEvaluate(alert, now, lastEvaluated(prefs, alert.id))) continue
+            if (!stateful && now - lastFire(prefs, alert.id) < MIN_INTERVAL_MS) continue
             if (stateful && !hasStateAccess()) {
                 DebugLog.log("watch-state", "${alert.name}: нет доступа к файлу состояния")
                 continue
             }
-            markEvaluated(prefs, alert.id, now)
             val reply = if (stateful) {
                 stateLocks.getOrPut(alert.id) { Mutex() }.withLock {
                     runCatching { evaluateWithFileState(alert, event, key, baseUrl, client, model, reasoningEffort) }
