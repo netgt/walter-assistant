@@ -98,4 +98,25 @@ class WatchEngineTest {
         assertTrue(text.contains("SMS от «Т-Банк»"))
         assertTrue(WatchEngine.buildUserText(s, emptyList()).contains("(данных канала пока нет)"))
     }
+
+    @Test
+    fun sourceFilterSkipsUnrelatedApps() {
+        val bank = AlertDef(1, "Банк", watchChannel = "push", watchParam = """{"source":"Альфа-Банк"}""")
+        assertTrue(WatchEngine.matchesSource(bank, "Альфа-Банк"))
+        assertTrue(WatchEngine.matchesSource(bank, "Альфа Банк"))
+        assertFalse(WatchEngine.matchesSource(bank, "Яндекс Почта"))
+        val any = AlertDef(2, "Любое", watchChannel = "push")
+        assertTrue(WatchEngine.matchesSource(any, "Яндекс Почта"))
+    }
+
+    @Test
+    fun evaluationCooldownUsesEveryAndActualEvaluation() {
+        val hourly = AlertDef(1, "Пороги", watchChannel = "push", watchEvery = 60)
+        assertEquals(3_600_000, WatchEngine.evaluationIntervalMs(hourly))
+        assertTrue(WatchEngine.shouldEvaluate(hourly, 10_000_000, 0))
+        assertFalse(WatchEngine.shouldEvaluate(hourly, 10_000_000, 8_000_000))
+        assertTrue(WatchEngine.shouldEvaluate(hourly, 12_000_000, 8_000_000))
+        val ordinary = AlertDef(2, "Обычное", watchChannel = "push")
+        assertEquals(WatchEngine.MIN_INTERVAL_MS, WatchEngine.evaluationIntervalMs(ordinary))
+    }
 }
