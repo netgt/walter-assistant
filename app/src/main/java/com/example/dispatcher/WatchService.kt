@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
-/** Ловит ВСЕ пуши приложений (кроме своих) и передаёт их в чат. */
+/** Ловит пуши приложений (кроме своих и постоянных) и передаёт их в чат. */
 class WatchService : NotificationListenerService() {
 
     companion object {
@@ -111,7 +111,12 @@ class WatchService : NotificationListenerService() {
 
         val flags = n.flags
         val isGroupSummary = flags and android.app.Notification.FLAG_GROUP_SUMMARY != 0
-        val ongoing = sbn.isOngoing || flags and android.app.Notification.FLAG_ONGOING_EVENT != 0
+        val ongoing = PushFilter.isPersistent(sbn.isOngoing, flags)
+        if (ongoing) {
+            // Не читаем содержимое, не пишем журнал и не запускаем алерты; системный пуш остаётся.
+            DebugLog.log("push-skip", "постоянное уведомление: ${sbn.packageName}, flags=$flags")
+            return
+        }
         val effectiveFlags = if (ongoing) flags or Notification.FLAG_ONGOING_EVENT else flags
         val isHome = LauncherMode.isDefaultHome(this)
         val pushPrefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
