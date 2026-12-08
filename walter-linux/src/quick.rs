@@ -67,10 +67,12 @@ fn close_animated(window: &ApplicationWindow, revealer: &Revealer, closing: &Rc<
         return;
     }
     if !animations_enabled() {
-        window.close();
         if exit_after {
+            window.close();
             std::process::exit(0);
         }
+        window.hide();
+        return;
     }
     revealer.set_reveal_child(false);
     let started = Instant::now();
@@ -82,10 +84,11 @@ fn close_animated(window: &ApplicationWindow, revealer: &Revealer, closing: &Rc<
     });
     let window = window.clone();
     glib::timeout_add_local_once(Duration::from_millis(ANIMATION_MS as u64 + 25), move || {
-        window.close();
         if exit_after {
+            window.close();
             std::process::exit(0);
         }
+        window.hide();
     });
 }
 
@@ -143,7 +146,7 @@ fn build_window(app: &Application) {
             let events = event_sender.clone();
             let result = result_sender.clone();
             std::thread::spawn(move || {
-                let response = backend::run_query_in("Home".to_string(), query, events);
+                let response = backend::run_query_shared("Home".to_string(), query, events);
                 let _ = result.send(response);
             });
         }

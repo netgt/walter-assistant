@@ -4,6 +4,16 @@
 
 ## Статус
 
+v0.27.0 — live stream Quick/CLI в основном GTK:
+
+- backend `Request::Run.shared` и `run_query_shared`: Quick/CLI events идут origin + GTK subscribers;
+- обычные GUI-запросы не fan-out и не дублируются; subscriber fan-out не использует offline queue;
+- Quick после ack вызывает `window.hide()` вместо `window.close()`: GTK loop/socket гарантированно живут до ready, затем process exit;
+- Escape сохраняет close+exit;
+- unit test origin+subscriber и отсутствие normal duplicate;
+- live test: уже открытое окно получило status/reasoning/delta/reply без reopen;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.26.2:
 
 - Quick Query window закрывается после ack, но lightweight process и backend socket остаются до полного завершения запроса;

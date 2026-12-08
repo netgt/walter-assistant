@@ -14,7 +14,7 @@
 use std::io::{self, Write};
 use std::sync::mpsc;
 
-use walter_linux::backend::{run_query_in, UiEvent};
+use walter_linux::backend::{run_query_shared, UiEvent};
 use walter_linux::conversations::{ConversationStore, ConversationSummary};
 use walter_linux::tools::tool_label;
 use walter_linux::ui_event::{CalendarCardData, MailCardData};
@@ -273,7 +273,7 @@ fn run_query(conversation: &str, query: &str) -> i32 {
     let (sender, receiver) = mpsc::channel::<UiEvent>();
     let conversation = conversation.to_string();
     let query = query.to_string();
-    let worker = std::thread::spawn(move || run_query_in(conversation, query, sender));
+    let worker = std::thread::spawn(move || run_query_shared(conversation, query, sender));
 
     let mut state = RunState {
         active: active_name,

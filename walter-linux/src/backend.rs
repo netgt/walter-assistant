@@ -34,7 +34,7 @@ pub enum UiEvent {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data")]
 enum Request {
-    Run { query: String, conversation: Option<String> },
+    Run { query: String, conversation: Option<String>, #[serde(default)] shared: bool },
     LoadConversation { name: String },
     OpenInitialHome,
     Cancel { conversation: Option<String> },
@@ -574,9 +574,9 @@ fn handle_client(
             guard.retain(|client| !Arc::ptr_eq(client, &writer));
             Ok(())
         }
-        Request::Run { query, conversation } => {
+        Request::Run { query, conversation, shared } => {
             let name = conversation.map(|name| canonical_conversation_name(&name)).unwrap_or_else(|| pool.lock().unwrap_or_else(|e| e.into_inner()).active_view.clone());
-            run_query_on_daemon(query, name, writer, pool)
+            run_query_on_daemon(query, name, writer, pool, clients, shared)
         }
         Request::LoadConversation { name } => {
             let name = canonical_conversation_name(&name);
@@ -611,11 +611,54 @@ fn send_scoped(
     send_event(writer, UiEvent::Scoped { conversation: conversation.to_string(), event: Box::new(event) })
 }
 
+fn broadcast_subscribers(clients: &Clients, event: UiEvent) {
+    let mut guard = clients.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failed = Vec::new();
+    for (index, client) in guard.iter().enumerate() {
+        if send_event(client, event.clone()).is_err() {
+            failed.push(index);
+        }
+    }
+    for index in failed.into_iter().rev() {
+        guard.remove(index);
+    }
+}
+
+fn send_live_event(
+    writer: &Arc<Mutex<UnixStream>>,
+    clients: &Clients,
+    shared: bool,
+    event: UiEvent,
+) -> Result<(), String> {
+    let result = send_event(writer, event.clone());
+    if shared {
+        broadcast_subscribers(clients, event);
+    }
+    result
+}
+
+fn send_live_scoped(
+    writer: &Arc<Mutex<UnixStream>>,
+    clients: &Clients,
+    shared: bool,
+    conversation: &str,
+    event: UiEvent,
+) -> Result<(), String> {
+    send_live_event(
+        writer,
+        clients,
+        shared,
+        UiEvent::Scoped { conversation: conversation.to_string(), event: Box::new(event) },
+    )
+}
+
 fn run_query_on_daemon(
     query: String,
     conversation: String,
     writer: Arc<Mutex<UnixStream>>,
     pool: Arc<Mutex<ConversationPool>>,
+    clients: Clients,
+    shared: bool,
 ) -> Result<(), String> {
     let agent = pool.lock().unwrap_or_else(|e| e.into_inner()).agent(&conversation);
     let live_history = pool.lock().unwrap_or_else(|e| e.into_inner()).live_history(&conversation);
@@ -627,13 +670,14 @@ fn run_query_on_daemon(
     });
     let config = crate::config::Config::load();
     if config.api_key.is_empty() {
-        send_scoped(&writer, &conversation, UiEvent::Error("Нет api_key в настройках.".to_string()))?;
-        send_scoped(&writer, &conversation, UiEvent::Status("Готов".to_string()))?;
+        send_live_scoped(&writer, &clients, shared, &conversation, UiEvent::Error("Нет api_key в настройках.".to_string()))?;
+        send_live_scoped(&writer, &clients, shared, &conversation, UiEvent::Status("Готов".to_string()))?;
         return Ok(());
     }
     let forward_ui = Arc::new(AtomicBool::new(true));
     {
         let writer = writer.clone();
+        let clients = clients.clone();
         let running = forward_ui.clone();
         let conversation = conversation.clone();
         let live_history = live_history.clone();
@@ -642,7 +686,7 @@ fn run_query_on_daemon(
                 for request in crate::ui_event::drain() {
                     let (role, payload, event) = match request {
                         crate::ui_event::UiRequest::OpenUrl(url) => {
-                            let _ = send_scoped(&writer, &conversation, UiEvent::OpenUrl(url));
+                            let _ = send_live_scoped(&writer, &clients, shared, &conversation, UiEvent::OpenUrl(url));
                             continue;
                         }
                         crate::ui_event::UiRequest::MailCards(items) => {
@@ -659,7 +703,7 @@ fn run_query_on_daemon(
                         content: payload,
                         at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
                     });
-                    let _ = send_scoped(&writer, &conversation, event);
+                    let _ = send_live_scoped(&writer, &clients, shared, &conversation, event);
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -674,6 +718,7 @@ fn run_query_on_daemon(
         let mut guard = agent.lock().unwrap_or_else(|e| e.into_inner());
         let status = {
             let writer = writer.clone();
+            let clients = clients.clone();
             let conversation = conversation.clone();
             let live_history = live_history.clone();
             move |text: String| {
@@ -685,16 +730,18 @@ fn run_query_on_daemon(
                         at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
                     });
                 }
-                let _ = send_scoped(&writer, &conversation, UiEvent::Status(text));
+                let _ = send_live_scoped(&writer, &clients, shared, &conversation, UiEvent::Status(text));
             }
         };
         let delta = {
             let writer = writer.clone();
+            let clients = clients.clone();
             let conversation = conversation.clone();
-            move |text: String| { let _ = send_scoped(&writer, &conversation, UiEvent::Delta(text)); }
+            move |text: String| { let _ = send_live_scoped(&writer, &clients, shared, &conversation, UiEvent::Delta(text)); }
         };
         let reasoning = {
             let writer = writer.clone();
+            let clients = clients.clone();
             let conversation = conversation.clone();
             let live_history = live_history.clone();
             move |text: String| {
@@ -709,7 +756,7 @@ fn run_query_on_daemon(
                     });
                 }
                 drop(history);
-                let _ = send_scoped(&writer, &conversation, UiEvent::Reasoning(text));
+                let _ = send_live_scoped(&writer, &clients, shared, &conversation, UiEvent::Reasoning(text));
             }
         };
         guard.start(&query, &config.api_key, &config.base_url, status, delta, reasoning).await
@@ -729,9 +776,9 @@ fn run_query_on_daemon(
         }
         let final_name = pool.lock().unwrap_or_else(|e| e.into_inner()).persist_and_rekey(&conversation, &agent);
         pool.lock().unwrap_or_else(|e| e.into_inner()).active_view = final_name.clone();
-        send_event(&writer, UiEvent::ConversationSwitched { name: final_name.clone(), history: Vec::new() })?;
-        send_event(&writer, UiEvent::BusyState { conversation: final_name.clone(), busy: false })?;
-        send_scoped(&writer, &final_name, UiEvent::Status("Готов".to_string()))?;
+        send_live_event(&writer, &clients, shared, UiEvent::ConversationSwitched { name: final_name.clone(), history: Vec::new() })?;
+        send_live_event(&writer, &clients, shared, UiEvent::BusyState { conversation: final_name.clone(), busy: false })?;
+        send_live_scoped(&writer, &clients, shared, &final_name, UiEvent::Status("Готов".to_string()))?;
         forward_ui.store(false, Ordering::SeqCst);
         return Ok(());
     }
@@ -765,19 +812,19 @@ fn run_query_on_daemon(
                 if history.last().is_some_and(|entry| entry.role == "assistant" && entry.content == reply) {
                     history.pop();
                 }
-                send_event(&writer, UiEvent::ConversationSwitched { name: final_name.clone(), history })?;
-                send_event(&writer, UiEvent::BusyState { conversation: final_name.clone(), busy: false })?;
+                send_live_event(&writer, &clients, shared, UiEvent::ConversationSwitched { name: final_name.clone(), history })?;
+                send_live_event(&writer, &clients, shared, UiEvent::BusyState { conversation: final_name.clone(), busy: false })?;
             }
-            send_scoped(&writer, &final_name, UiEvent::Reply { query, reply })?;
+            send_live_scoped(&writer, &clients, shared, &final_name, UiEvent::Reply { query, reply })?;
         }
         Ok(Outcome::ConversationSwitched { name, history }) => {
             pool.lock().unwrap_or_else(|e| e.into_inner()).active_view = name.clone();
-            send_event(&writer, UiEvent::ConversationSwitched { name: name.clone(), history })?;
-            send_event(&writer, UiEvent::BusyState { conversation: name, busy: false })?;
+            send_live_event(&writer, &clients, shared, UiEvent::ConversationSwitched { name: name.clone(), history })?;
+            send_live_event(&writer, &clients, shared, UiEvent::BusyState { conversation: name, busy: false })?;
         }
-        Err(message) => send_scoped(&writer, &final_name, UiEvent::Error(message))?,
+        Err(message) => send_live_scoped(&writer, &clients, shared, &final_name, UiEvent::Error(message))?,
     }
-    send_scoped(&writer, &final_name, UiEvent::Status("Готов".to_string()))?;
+    send_live_scoped(&writer, &clients, shared, &final_name, UiEvent::Status("Готов".to_string()))?;
     forward_ui.store(false, Ordering::SeqCst);
     Ok(())
 }
@@ -827,10 +874,28 @@ pub fn run_query_in(
     query: String,
     sender: std::sync::mpsc::Sender<UiEvent>,
 ) -> Result<(), String> {
+    run_query_with_mode(conversation, query, sender, false)
+}
+
+/// Запуск из Quick/CLI: stream дополнительно рассылается GTK subscribers.
+pub fn run_query_shared(
+    conversation: String,
+    query: String,
+    sender: std::sync::mpsc::Sender<UiEvent>,
+) -> Result<(), String> {
+    run_query_with_mode(conversation, query, sender, true)
+}
+
+fn run_query_with_mode(
+    conversation: String,
+    query: String,
+    sender: std::sync::mpsc::Sender<UiEvent>,
+    shared: bool,
+) -> Result<(), String> {
     ensure_daemon()?;
     let mut stream = UnixStream::connect(socket_path()).map_err(|e| e.to_string())?;
     let conversation = if conversation.trim().is_empty() { None } else { Some(conversation) };
-    let mut request = serde_json::to_vec(&Request::Run { query, conversation }).map_err(|e| e.to_string())?;
+    let mut request = serde_json::to_vec(&Request::Run { query, conversation, shared }).map_err(|e| e.to_string())?;
     request.push(b'\n');
     stream.write_all(&request).map_err(|e| e.to_string())?;
     let mut reader = BufReader::new(stream);
@@ -963,5 +1028,24 @@ mod tests {
             }
             _ => panic!("background event lost scope"),
         }
+    }
+
+    #[test]
+    fn shared_stream_reaches_origin_and_subscriber_without_normal_duplicates() {
+        let (origin, mut origin_reader) = UnixStream::pair().unwrap();
+        let (subscriber, mut subscriber_reader) = UnixStream::pair().unwrap();
+        let mut origin_reader = BufReader::new(origin_reader);
+        let mut subscriber_reader = BufReader::new(subscriber_reader);
+        let writer = Arc::new(Mutex::new(origin));
+        let clients: Clients = Arc::new(Mutex::new(vec![Arc::new(Mutex::new(subscriber))]));
+
+        send_live_event(&writer, &clients, true, UiEvent::Status("shared".to_string())).unwrap();
+        assert!(read_line(&mut origin_reader).unwrap().is_some());
+        assert!(read_line(&mut subscriber_reader).unwrap().is_some());
+
+        send_live_event(&writer, &clients, false, UiEvent::Status("normal".to_string())).unwrap();
+        assert!(read_line(&mut origin_reader).unwrap().is_some());
+        subscriber_reader.get_ref().set_nonblocking(true).unwrap();
+        assert!(read_line(&mut subscriber_reader).is_err());
     }
 }
