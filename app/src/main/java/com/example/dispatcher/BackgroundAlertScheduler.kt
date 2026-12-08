@@ -34,7 +34,7 @@ object BackgroundAlertScheduler {
         val manager = WorkManager.getInstance(app)
         val alerts = AlertStore.load(prefs)
         val disabled = WatchEngine.disabledFromJson(prefs.getString(WatchEngine.KEY_DISABLED, null))
-        val active = alerts.filter { alert ->
+        val active = if (LocalModelStore.mode(prefs) == ModelMode.LOCAL) emptySet() else alerts.filter { alert ->
             WatchEngine.isEnabled(alert.id, disabled) && AlertSchedule.isBackground(alert) &&
                 !isCompleted(prefs, alert)
         }.map { it.id }.toSet()

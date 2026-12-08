@@ -8,15 +8,17 @@ import java.io.File
 
 /** Выбор режима и внешнего GGUF-файла; модель никогда не включается в APK. */
 enum class ModelMode(val label: String) {
-    DEEPSEEK("Только облачная модель"),
-    AUTO("Авто: локальная → облачная"),
-    LOCAL("Только локальная модель")
+    CLOUD("Облачная модель"),
+    LOCAL("Локальная модель")
 }
 
 object LocalModelStore {
     fun mode(prefs: android.content.SharedPreferences): ModelMode =
-        runCatching { ModelMode.valueOf(prefs.getString(Prefs.KEY_MODEL_MODE, ModelMode.DEEPSEEK.name).orEmpty()) }
-            .getOrDefault(ModelMode.DEEPSEEK)
+        when (prefs.getString(Prefs.KEY_MODEL_MODE, ModelMode.CLOUD.name)) {
+            ModelMode.LOCAL.name -> ModelMode.LOCAL
+            // Legacy DEEPSEEK и удалённый AUTO безопасно мигрируют в облачный режим.
+            else -> ModelMode.CLOUD
+        }
 
     fun selectedFile(prefs: android.content.SharedPreferences): File? {
         val raw = prefs.getString(Prefs.KEY_LOCAL_MODEL_PATH, "").orEmpty().trim()

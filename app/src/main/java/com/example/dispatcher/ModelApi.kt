@@ -44,20 +44,17 @@ object ModelApi {
     ): String {
         val mode = appContext?.let {
             LocalModelStore.mode(it.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE))
-        } ?: ModelMode.DEEPSEEK
-        if (appContext != null && mode != ModelMode.DEEPSEEK) {
+        } ?: ModelMode.CLOUD
+        if (appContext != null && mode == ModelMode.LOCAL) {
             try {
                 val local = LocalLlamaServer.rawMessages(appContext, msgs)
                 if (local.isBlank()) error("Пустой ответ локальной модели")
-                DebugLog.log("model-route", "local background OK")
+                DebugLog.log("model-route", "local raw OK")
                 return local
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (mode == ModelMode.LOCAL) {
-                    return "ERR::Локальная модель: ${e.message ?: e.javaClass.simpleName}"
-                }
-                DebugLog.log("model-fallback", "local background -> DeepSeek: ${e.javaClass.simpleName}")
+                return "ERR::Локальная модель: ${e.message ?: e.javaClass.simpleName}"
             }
         }
         val bodyObject = JSONObject()
