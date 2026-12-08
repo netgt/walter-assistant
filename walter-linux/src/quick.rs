@@ -62,13 +62,15 @@ fn animate_open(revealer: &Revealer) {
     });
 }
 
-fn close_animated(window: &ApplicationWindow, revealer: &Revealer, closing: &Rc<Cell<bool>>) {
+fn close_animated(window: &ApplicationWindow, revealer: &Revealer, closing: &Rc<Cell<bool>>, exit_after: bool) {
     if closing.replace(true) {
         return;
     }
     if !animations_enabled() {
         window.close();
-        std::process::exit(0);
+        if exit_after {
+            std::process::exit(0);
+        }
     }
     revealer.set_reveal_child(false);
     let started = Instant::now();
@@ -81,11 +83,14 @@ fn close_animated(window: &ApplicationWindow, revealer: &Revealer, closing: &Rc<
     let window = window.clone();
     glib::timeout_add_local_once(Duration::from_millis(ANIMATION_MS as u64 + 25), move || {
         window.close();
-        std::process::exit(0);
+        if exit_after {
+            std::process::exit(0);
+        }
     });
 }
 
 fn build_window(app: &Application) {
+    app.hold();
     let window = ApplicationWindow::builder()
         .application(app)
         .decorated(false)
@@ -116,6 +121,7 @@ fn build_window(app: &Application) {
     window.set_child(Some(&root));
 
     let closing = Rc::new(Cell::new(false));
+    let accepted = Rc::new(Cell::new(false));
     let (event_sender, event_receiver) = std::sync::mpsc::channel::<UiEvent>();
     let (result_sender, result_receiver) = std::sync::mpsc::channel::<Result<(), String>>();
 
@@ -150,7 +156,7 @@ fn build_window(app: &Application) {
         let closing = closing.clone();
         move |_, key, _, _| {
             if key == gtk::gdk::Key::Escape {
-                close_animated(&window, &revealer, &closing);
+                close_animated(&window, &revealer, &closing, true);
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -163,33 +169,43 @@ fn build_window(app: &Application) {
         let window = window.clone();
         let revealer = revealer.clone();
         let closing = closing.clone();
+        let accepted = accepted.clone();
         let entry = entry.clone();
         move || {
             if closing.get() {
-                return glib::ControlFlow::Continue;
-            }
-            while let Ok(event) = event_receiver.try_recv() {
-                match classify_event(&event) {
-                    EventAction::Accepted => {
-                        close_animated(&window, &revealer, &closing);
-                        break;
+                while event_receiver.try_recv().is_ok() {}
+            } else {
+                while let Ok(event) = event_receiver.try_recv() {
+                    match classify_event(&event) {
+                        EventAction::Accepted => {
+                            accepted.set(true);
+                            // Окно исчезает, но процесс и socket живут до готовности.
+                            close_animated(&window, &revealer, &closing, false);
+                            break;
+                        }
+                        EventAction::Failed(message) => {
+                            entry.set_editable(true);
+                            entry.set_sensitive(true);
+                            entry.set_tooltip_text(Some(&format!("Ошибка: {message}. Enter — повторить.")));
+                            entry.grab_focus();
+                        }
+                        EventAction::Pending => {}
                     }
-                    EventAction::Failed(message) => {
-                        entry.set_editable(true);
-                        entry.set_sensitive(true);
-                        entry.set_tooltip_text(Some(&format!("Ошибка: {message}. Enter — повторить.")));
-                        entry.grab_focus();
-                    }
-                    EventAction::Pending => {}
                 }
             }
-            if let Ok(Err(message)) = result_receiver.try_recv() {
-                if !closing.get() {
+            match result_receiver.try_recv() {
+                Ok(Ok(())) => std::process::exit(0),
+                Ok(Err(message)) if accepted.get() => {
+                    eprintln!("Quick Query: {message}");
+                    std::process::exit(1);
+                }
+                Ok(Err(message)) if !closing.get() => {
                     entry.set_editable(true);
                     entry.set_sensitive(true);
                     entry.set_tooltip_text(Some(&format!("Ошибка: {message}. Enter — повторить.")));
                     entry.grab_focus();
                 }
+                _ => {}
             }
             glib::ControlFlow::Continue
         }
@@ -237,7 +253,7 @@ fn build_window(app: &Application) {
                 let revealer = revealer.clone();
                 let closing = closing.clone();
                 move || {
-                    close_animated(&window, &revealer, &closing);
+                    close_animated(&window, &revealer, &closing, true);
                 }
             });
         }

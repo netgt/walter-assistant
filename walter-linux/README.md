@@ -4,6 +4,14 @@
 
 ## Статус
 
+v0.26.2:
+
+- Quick Query window закрывается после ack, но lightweight process и backend socket остаются до полного завершения запроса;
+- это исключает обрыв чтения ответа при раннем process exit; Escape по-прежнему завершает процесс;
+- live integration без основного окна: DETACH_LIVE_REPLY=true, DETACH_DISK_REPLY=true, visible quick windows=0;
+- niri background-effect blur/xray отключены только у quick window, внешняя прозрачная область без blur;
+- Escape exit0/~675ms, unit tests и Privacy audit; Release core/tools/cli/SHA256.
+
 v0.26.1:
 
 - Quick Query: убраны голубой GTK focus ring, outline, shadow и цветная подложка;
