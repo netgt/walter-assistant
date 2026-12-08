@@ -54,6 +54,7 @@ class WatchService : NotificationListenerService() {
 
     private fun requestRebind(reason: String) {
         if (Build.VERSION.SDK_INT < 24) return
+        if (LocalModelStore.mode(getSharedPreferences(Prefs.NAME, MODE_PRIVATE)) == ModelMode.LOCAL) return
         rebindHandler.postDelayed({
             runCatching {
                 NotificationListenerService.requestRebind(ComponentName(this, WatchService::class.java))
@@ -66,6 +67,9 @@ class WatchService : NotificationListenerService() {
 
     /** Явный запуск из MainActivity: держим сервис живым и просим систему связать NLS. */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (LocalModelStore.mode(getSharedPreferences(Prefs.NAME, MODE_PRIVATE)) == ModelMode.LOCAL) {
+            return START_NOT_STICKY
+        }
         DebugLog.log("watch-service", "onStartCommand")
         requestRebind("startCommand")
         return START_STICKY
@@ -108,6 +112,8 @@ class WatchService : NotificationListenerService() {
         val n = sbn.notification ?: return
         // не следим за собой
         if (sbn.packageName == packageName) return
+        // Local — энергосберегающий режим без входящего информационного канала.
+        if (LocalModelStore.mode(getSharedPreferences(Prefs.NAME, MODE_PRIVATE)) == ModelMode.LOCAL) return
 
         val flags = n.flags
         val isGroupSummary = flags and android.app.Notification.FLAG_GROUP_SUMMARY != 0
@@ -281,6 +287,7 @@ class WatchService : NotificationListenerService() {
     /** После (пере)подключения слушателя — синхронизируем живые уведомления шторки. */
     override fun onListenerConnected() {
         super.onListenerConnected()
+        if (LocalModelStore.mode(getSharedPreferences(Prefs.NAME, MODE_PRIVATE)) == ModelMode.LOCAL) return
         activeIntents.clear()
         val current = activeNotifications.orEmpty().toList()
         DebugLog.log("watch-service", "onListenerConnected: активных уведомлений=${current.size}")

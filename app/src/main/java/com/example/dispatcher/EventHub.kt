@@ -67,6 +67,8 @@ object EventHub {
 
     /** Всегда пишем в долговечный журнал; скрытое фильтром в чат не доставляется. */
     fun post(e: EventInfo, ctx: Context) {
+        val prefs = ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+        if (LocalModelStore.mode(prefs) == ModelMode.LOCAL) return
         var stored = e
         if (e.kind == "push" || e.kind == "sms") {
             val prefs = ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)

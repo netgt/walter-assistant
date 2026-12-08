@@ -13,9 +13,10 @@ object BackgroundDelivery {
         prompt: String?,
         artifacts: List<String> = emptyList()
     ) {
+        val prefs = ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+        if (LocalModelStore.mode(prefs) == ModelMode.LOCAL) return
         val channel = AlertSchedule.delivery(alert)
         val target = AlertSchedule.deliveryTarget(alert).trim()
-        val prefs = ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
         DebugLog.log("bg-delivery", "alert=${alert.id} channel=$channel target=$target")
         var externalNote = ""
         if (channel != "push" && channel != "chat") {
