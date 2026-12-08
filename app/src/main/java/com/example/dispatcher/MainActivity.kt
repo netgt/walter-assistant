@@ -567,8 +567,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 }
                 var apiUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_BASE_URL, BASE_URL) ?: BASE_URL) }
                 var showSettings by remember { mutableStateOf(storedKey.isBlank()) }
-                LaunchedEffect(showSettings, modelMode) {
-                    if (showSettings && modelMode == ModelMode.CLOUD && apiUrl.isNotBlank() && apiKey.isNotBlank()) loadModels(apiUrl, apiKey)
+                LaunchedEffect(showSettings) {
+                    if (showSettings && apiUrl.isNotBlank() && apiKey.isNotBlank()) loadModels(apiUrl, apiKey)
                 }
                 var biometricGateOn by remember { mutableStateOf(BiometricGate.isEnabled(prefs)) }
                 var biometricPromptActive by remember { mutableStateOf(false) }
@@ -951,22 +951,18 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         DebugLog.log("event-log", "восстановлено событий: $restored")
                     }
                 }
-                LaunchedEffect(eventDrainTick.value, modelMode) {
-                    if (modelMode == ModelMode.CLOUD) restorePendingEvents()
+                LaunchedEffect(eventDrainTick.value) {
+                    restorePendingEvents()
                 }
 
-                // Живые события подключаются только в облачном режиме.
-                DisposableEffect(modelMode) {
-                    if (modelMode == ModelMode.CLOUD) {
-                        val attachToken = EventHub.attach { e ->
-                            messages += Msg(false, "", e)
-                            persist()
-                            scrollSignal++
-                        }
-                        onDispose { EventHub.detach(attachToken) }
-                    } else {
-                        onDispose { }
+                // Живые события добавляются карточкой в чат без автораскрытия.
+                DisposableEffect(Unit) {
+                    val attachToken = EventHub.attach { e ->
+                        messages += Msg(false, "", e)
+                        persist()
+                        scrollSignal++
                     }
+                    onDispose { EventHub.detach(attachToken) }
                 }
 
                 fun rememberText(role: String, text: String, source: String) {
@@ -2109,7 +2105,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
                 // ─── действия карточек: пуш «Ответить» и карточки Диска ───
                 fun openDiskDirCard(ref: FileRef) {
-                    if (modelMode == ModelMode.LOCAL) return
                     val acc = diskAccounts().firstOrNull { it.user == ref.diskAcc } ?: return
                     val path = ref.diskPath ?: return
                     // листинг заменяет сообщение с карточкой на месте — без «случайного места» в ленте
@@ -2148,7 +2143,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 }
 
                 suspend fun diskSnippetFor(ref: FileRef): String? {
-                    if (modelMode == ModelMode.LOCAL) return null
                     val acc = diskAccounts().firstOrNull { it.user == ref.diskAcc } ?: return null
                     val path = ref.diskPath ?: return null
                     return runCatching {
@@ -2162,7 +2156,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
                 /** Локальный путь файла с Диска в кэше — для «офисного вида» карточек. */
                 suspend fun diskFileFor(ref: FileRef): String? {
-                    if (modelMode == ModelMode.LOCAL) return null
                     val acc = diskAccounts().firstOrNull { it.user == ref.diskAcc } ?: return null
                     val path = ref.diskPath ?: return null
                     return runCatching {
@@ -2175,7 +2168,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 }
 
                 suspend fun diskPreviewFor(ref: FileRef): ImageBitmap? {
-                    if (modelMode == ModelMode.LOCAL) return null
                     val acc = diskAccounts().firstOrNull { it.user == ref.diskAcc } ?: return null
                     val path = ref.diskPath ?: return null
                     return runCatching {
@@ -2188,7 +2180,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 }
 
                 suspend fun diskDownloadFor(ref: FileRef): String? {
-                    if (modelMode == ModelMode.LOCAL) return null
                     val acc = diskAccounts().firstOrNull { it.user == ref.diskAcc } ?: return null
                     val path = ref.diskPath ?: return null
                     return runCatching {
@@ -2229,8 +2220,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     },
                     openDiskDir = { ref -> openDiskDirCard(ref) },
                     diskListDir = { ref ->
-                        if (modelMode == ModelMode.LOCAL) null
-                        else withContext(Dispatchers.IO) {
+                        withContext(Dispatchers.IO) {
                             val acc = diskAccounts().firstOrNull { it.user == ref.diskAcc }
                             val path = ref.diskPath
                             if (acc == null || path == null) null
@@ -2302,10 +2292,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             prefs.edit().putString(Prefs.KEY_MODEL_MODE, mode.name).apply()
                             modelMode = mode
                             lifecycleScope.launch { LocalLlamaServer.stop() }
-                            BackgroundAlertScheduler.sync(this@MainActivity)
-                            if (mode == ModelMode.CLOUD) {
-                                startService(Intent(this@MainActivity, WatchService::class.java))
-                            }
                         },
                         onPickLocalModel = { localModelPicker.launch(arrayOf("*/*")) },
                         availableModels = modelChoices,
@@ -3129,23 +3115,28 @@ $mem
     private fun knownModelAction(text: String): Boolean {
         val action = runCatching { parseAction(text) }.getOrNull() ?: extractAction(text) ?: return false
         val known = DATA_ACTIONS + TERMINAL_TOOLS.map { it.first } + LOCAL_TOOLS.map { it.first } + "ask_confirm"
-        val mode = LocalModelStore.mode(getSharedPreferences(Prefs.NAME, MODE_PRIVATE))
-        return action.action in known && (mode != ModelMode.LOCAL || LocalToolPolicy.allows(action.action))
+        return action.action in known
     }
 
-    /** Два явных backend: облачный или локальный; fallback между ними отсутствует. */
+    /** Единый backend selector: Local не использует сеть, Auto делает чистый fallback после полного JSON. */
     private suspend fun callModelRaw(messages: JSONArray, key: String): String {
-        val mode = LocalModelStore.mode(getSharedPreferences(Prefs.NAME, MODE_PRIVATE))
-        if (mode == ModelMode.CLOUD) return callDeepSeekRaw(messages, key)
+        val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+        val mode = LocalModelStore.mode(prefs)
+        if (mode == ModelMode.DEEPSEEK) return callDeepSeekRaw(messages, key)
         return try {
             val text = LocalLlamaServer.rawMessages(this, messages)
-            if (!knownModelAction(text)) error("Недопустимое действие для локального режима")
+            if (!knownModelAction(text)) error("Невалидное JSON-действие локальной модели")
             DebugLog.log("model-route", "local raw OK")
             text
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            "ERR::Локальная модель: ${e.message ?: e.javaClass.simpleName}"
+            if (mode == ModelMode.AUTO) {
+                DebugLog.log("model-fallback", "local raw -> DeepSeek: ${e.javaClass.simpleName}")
+                callDeepSeekRaw(messages, key)
+            } else {
+                "ERR::Локальная модель: ${e.message ?: e.javaClass.simpleName}"
+            }
         }
     }
 
@@ -3154,17 +3145,33 @@ $mem
         key: String,
         onDelta: (String) -> Unit
     ): String {
-        val mode = LocalModelStore.mode(getSharedPreferences(Prefs.NAME, MODE_PRIVATE))
-        if (mode == ModelMode.CLOUD) return callDeepSeekStream(messages, key, onDelta)
+        val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+        val mode = LocalModelStore.mode(prefs)
+        if (mode == ModelMode.DEEPSEEK) return callDeepSeekStream(messages, key, onDelta)
+        if (mode == ModelMode.LOCAL) {
+            return try {
+                val text = LocalLlamaServer.streamMessages(this, messages, onDelta)
+                if (!knownModelAction(text)) error("Невалидное JSON-действие локальной модели")
+                DebugLog.log("model-route", "local stream OK")
+                text
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "ERR::Локальная модель: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+        // Auto буферизует локальный JSON, чтобы при fallback не смешивать частичный текст двух моделей.
         return try {
-            val text = LocalLlamaServer.streamMessages(this, messages, onDelta)
-            if (!knownModelAction(text)) error("Недопустимое действие для локального режима")
-            DebugLog.log("model-route", "local stream OK")
+            val text = LocalLlamaServer.rawMessages(this, messages)
+            if (!knownModelAction(text)) error("Невалидное JSON-действие локальной модели")
+            withContext(Dispatchers.Main) { onDelta(text) }
+            DebugLog.log("model-route", "local stream OK (buffered Auto)")
             text
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            "ERR::Локальная модель: ${e.message ?: e.javaClass.simpleName}"
+            DebugLog.log("model-fallback", "local stream -> DeepSeek: ${e.javaClass.simpleName}")
+            callDeepSeekStream(messages, key, onDelta)
         }
     }
 
@@ -3343,9 +3350,7 @@ $mem
         onEvents: (List<EventInfo>) -> Unit = {},
         onTool: (String) -> Unit = {}
     ): String {
-        if (key.isBlank() && LocalModelStore.mode(getSharedPreferences(Prefs.NAME, MODE_PRIVATE)) == ModelMode.CLOUD) {
-            return "Сначала добавь ключ облачного API («+» → «Настройки»)"
-        }
+        if (key.isBlank()) return "Сначала добавь ключ DeepSeek API («+» → «Настройки»)"
         planMode = PlanFlow.isPlan(q)
         planQ = q
         planConfirms = PlanFlow.confirms(q)
@@ -3726,12 +3731,7 @@ $mem
             "{\"action\":\"chat\",\"reply\":\"...\"} с текстом для пользователя; reply не оставляй пустым.$planHint$extra):\n$data"
     }
 
-    private suspend fun execTerminal(action: IntendedAction): String {
-        val mode = LocalModelStore.mode(getSharedPreferences(Prefs.NAME, MODE_PRIVATE))
-        if (mode == ModelMode.LOCAL && !LocalToolPolicy.allows(action.action)) {
-            return LocalToolPolicy.DISABLED_MESSAGE
-        }
-        return when (action.action) {
+    private suspend fun execTerminal(action: IntendedAction): String = when (action.action) {
         "open_app"  -> openApp(action.app ?: "", action.query?.toLongOrNull())
         "capability_rule" -> capabilityRule(action.query ?: "")
         "add_event" -> addEvent(action.title ?: "", action.whenStr ?: "")
@@ -3765,7 +3765,6 @@ $mem
             if (block.isBlank()) "Память пока пуста." else "Вот что я помню:\n\n$block"
         }
         else        -> action.reply ?: "Не понял (действие: ${action.action})"
-        }
     }
 
     suspend fun router(
@@ -4654,7 +4653,7 @@ $mem
         val df = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
         val base = "Текущее местоположение: ${loc.latitude}, ${loc.longitude} ($acc, определено ${df.format(Date(loc.time))})"
         val key = geoApiKey()
-        if (key.isBlank() || LocalModelStore.mode(getSharedPreferences(Prefs.NAME, MODE_PRIVATE)) == ModelMode.LOCAL) return base
+        if (key.isBlank()) return base
         val addr = runCatching { reverseAddress(loc.latitude, loc.longitude, key) }.getOrNull()
         return if (addr.isNullOrBlank()) base else "$base\nАдрес: $addr"
     }
@@ -5312,12 +5311,7 @@ $mem
         onStatus: (String) -> Unit = {},
         onFiles: (List<FileRef>) -> Unit = {},
         onEvents: (List<EventInfo>) -> Unit = {}
-    ): String {
-        val mode = LocalModelStore.mode(getSharedPreferences(Prefs.NAME, MODE_PRIVATE))
-        if (mode == ModelMode.LOCAL && !LocalToolPolicy.allows(a.action)) {
-            return LocalToolPolicy.DISABLED_MESSAGE
-        }
-        return when (a.action) {
+    ): String = when (a.action) {
         "read_sms"    -> readSmsData(a.query ?: "", onEvents)
         "finance_learn" -> financeLearnData(a.query ?: "")
         "finance_rules" -> financeRulesData(a.query ?: "")
@@ -5380,7 +5374,6 @@ $mem
         "alert_delete" -> alertDeleteData(a)
         "alert_enable" -> alertEnableData(a)
         else          -> "Неизвестное действие чтения: ${a.action}"
-        }
     }
 
 }
@@ -5824,7 +5817,7 @@ private fun ToolsHelpBlock(cardActions: CardActions) {
 
 /** Настройки инструментов на экране настроек: только параметры, с пояснениями. */
 @Composable
-private fun ToolSettingsBlock(cardActions: CardActions, modelMode: ModelMode) {
+private fun ToolSettingsBlock(cardActions: CardActions) {
     val byName = cardActions.toolsData().associateBy { it.name }
     // Только инструменты с реальными параметрами; у каждой группы — пояснение, какие данные нужны.
     data class Group(val title: String, val tools: String, val hint: String, val representative: String)
@@ -5851,7 +5844,6 @@ private fun ToolSettingsBlock(cardActions: CardActions, modelMode: ModelMode) {
     var formValues by remember { mutableStateOf(listOf<String>()) }
     Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
         groups.forEach { g ->
-            if (modelMode == ModelMode.LOCAL && !LocalToolPolicy.allows(g.representative)) return@forEach
             val isTelegram = g.representative == "telegram"
             val c = byName[g.representative]
             if (!isTelegram && c == null) return@forEach
@@ -6860,37 +6852,9 @@ private fun SettingsScreen(
         ) {
             SectionHeader("Лончер")
             LauncherSettingsBlock()
-
-            SectionHeader("Режим модели")
-            Box(Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = modelMode.label,
-                    onValueChange = { },
-                    readOnly = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    trailingIcon = {
-                        Text(
-                            "▾",
-                            color = DsIcon,
-                            modifier = Modifier.clickable { modeMenu = true }.padding(10.dp)
-                        )
-                    }
-                )
-                DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
-                    ModelMode.entries.forEach { mode ->
-                        DropdownMenuItem(
-                            text = { Text(mode.label) },
-                            onClick = {
-                                onModelModeChange(mode)
-                                modeMenu = false
-                            }
-                        )
-                    }
-                }
-            }
-
-            SectionHeader("Облачная модель")
+            SectionHeader("Пуши в обычном режиме")
+            PushVisibilityBlock()
+            SectionHeader("Модель")
             Text("API URL", fontSize = 13.sp, color = DsHint)
             Spacer(Modifier.height(4.dp))
             OutlinedTextField(
@@ -6997,6 +6961,36 @@ private fun SettingsScreen(
             }
 
             SectionHeader("Локальная модель")
+            Text("Режим работы", fontSize = 13.sp, color = DsHint)
+            Spacer(Modifier.height(4.dp))
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = modelMode.label,
+                    onValueChange = { },
+                    readOnly = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    trailingIcon = {
+                        Text(
+                            "▾",
+                            color = DsIcon,
+                            modifier = Modifier.clickable { modeMenu = true }.padding(10.dp)
+                        )
+                    }
+                )
+                DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
+                    ModelMode.entries.forEach { mode ->
+                        DropdownMenuItem(
+                            text = { Text(mode.label) },
+                            onClick = {
+                                onModelModeChange(mode)
+                                modeMenu = false
+                            }
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             TextButton(onClick = onPickLocalModel) { Text("Выбрать GGUF-файл модели") }
             if (localModelPath.isNotBlank()) {
                 val selected = File(localModelPath)
@@ -7012,7 +7006,13 @@ private fun SettingsScreen(
                 if (selected.isFile) {
                     Text("Размер: ${LocalModelStore.formatSize(selected)}", fontSize = 11.sp, color = DsHint)
                 }
+            } else if (modelMode != ModelMode.DEEPSEEK) {
+                Text("Для Auto/Local сначала выберите GGUF-файл.", fontSize = 11.sp, color = Color(0xFFC0554C))
             }
+            Text(
+                "Модель не входит в APK и не копируется из Download повторно. Auto сначала использует локальную модель и при ошибке переходит на DeepSeek; «Только локально» не делает внешних запросов.",
+                fontSize = 11.sp, color = DsHint, lineHeight = 16.sp
+            )
 
             SectionHeader("Безопасность")
             Row(
@@ -7031,32 +7031,23 @@ private fun SettingsScreen(
             }
             Spacer(Modifier.height(8.dp))
 
-            if (modelMode == ModelMode.CLOUD) {
-                SectionHeader("Пуши в обычном режиме")
-                PushVisibilityBlock()
-            }
-
-            // В Local интернет-настройки инструментов скрыты.
-            if (modelMode == ModelMode.CLOUD) {
-                SectionHeader("Настройки инструментов")
-                ToolSettingsBlock(cardActions, modelMode)
-            }
+            // Оповещения настраиваются только в чате через alert_*; отдельной секции в настройках нет.
+            SectionHeader("Настройки инструментов")
+            ToolSettingsBlock(cardActions)
             SectionHeader("Права")
-            if (modelMode == ModelMode.CLOUD) {
-                PermissionRow(
-                    "Уведомления Walter (оповещения)",
-                    notificationsGranted,
-                    onRequestNotifications,
-                    "Разрешить уведомления"
-                )
-                PermissionRow(
-                    "SMS в чат",
-                    smsGranted,
-                    onRequestSms,
-                    "Разрешить SMS",
-                    explanation = "Walter использует приём SMS как основную функцию чата: входящие сообщения появляются в ленте Walter, чтобы ты мог их видеть и обрабатывать. SMS хранятся только на устройстве; содержимое может передаваться модели ИИ (DeepSeek API) только при обработке твоих запросов."
-                )
-            }
+            PermissionRow(
+                "Уведомления Walter (оповещения)",
+                notificationsGranted,
+                onRequestNotifications,
+                "Разрешить уведомления"
+            )
+            PermissionRow(
+                "SMS в чат",
+                smsGranted,
+                onRequestSms,
+                "Разрешить SMS",
+                explanation = "Walter использует приём SMS как основную функцию чата: входящие сообщения появляются в ленте Walter, чтобы ты мог их видеть и обрабатывать. SMS хранятся только на устройстве; содержимое может передаваться модели ИИ (DeepSeek API) только при обработке твоих запросов."
+            )
             PermissionRow(
                 "Чтение SMS-истории (финансы)",
                 readSmsGranted,
@@ -7064,23 +7055,19 @@ private fun SettingsScreen(
                 "Разрешить чтение SMS",
                 explanation = "Чтение SMS-истории используется для финансовых сводок по твоему запросу. История читается только с устройства; при обработке запросов содержимое может передаваться модели ИИ (DeepSeek API)."
             )
-            if (modelMode == ModelMode.CLOUD) {
-                PermissionRow(
-                    "Доступ к уведомлениям (пуши)",
-                    pushAccess,
-                    onOpenPushSettings,
-                    "Открыть системные настройки",
-                    explanation = "Доступ к уведомлениям — основная функция Walter: пуши приложений переносятся в чат, где их можно обрабатывать. Walter читает текст и заголовки уведомлений; они хранятся на устройстве и могут передаваться модели ИИ (DeepSeek API) только при обработке твоих запросов. Включить доступ можно на системном экране «Доступ к уведомлениям»."
-                )
-            }
-            if (modelMode == ModelMode.CLOUD) {
-                PermissionRow(
-                    "Системный календарь (Google и др.)",
-                    calendarGranted,
-                    onRequestCalendar,
-                    "Разрешить календарь"
-                )
-            }
+            PermissionRow(
+                "Доступ к уведомлениям (пуши)",
+                pushAccess,
+                onOpenPushSettings,
+                "Открыть системные настройки",
+                explanation = "Доступ к уведомлениям — основная функция Walter: пуши приложений переносятся в чат, где их можно обрабатывать. Walter читает текст и заголовки уведомлений; они хранятся на устройстве и могут передаваться модели ИИ (DeepSeek API) только при обработке твоих запросов. Включить доступ можно на системном экране «Доступ к уведомлениям»."
+            )
+            PermissionRow(
+                "Системный календарь (Google и др.)",
+                calendarGranted,
+                onRequestCalendar,
+                "Разрешить календарь"
+            )
             PermissionRow(
                 "Местоположение (для «Где я»)",
                 locationGranted,

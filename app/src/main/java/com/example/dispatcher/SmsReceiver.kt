@@ -23,7 +23,6 @@ class SmsReceiver : BroadcastReceiver() {
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
 
         val prefs = context.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
-        if (LocalModelStore.mode(prefs) == ModelMode.LOCAL) return
         if (!prefs.getBoolean(Prefs.KEY_WATCH_SMS, true)) return
 
         val messages = try {

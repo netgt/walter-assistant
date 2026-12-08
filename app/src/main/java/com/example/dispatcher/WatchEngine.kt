@@ -353,7 +353,6 @@ object WatchEngine {
         alerts: List<AlertDef>,
         event: WatchEvent
     ): List<Triple<AlertDef, String, String?>> {
-        if (LocalModelStore.mode(prefs) == ModelMode.LOCAL) return emptyList()
         val fired = mutableListOf<Triple<AlertDef, String, String?>>()
         val key = SecurePrefs.read(ctx, prefs, Prefs.KEY_API, "").trim()
         val model = ModelSettings.selected(prefs)
