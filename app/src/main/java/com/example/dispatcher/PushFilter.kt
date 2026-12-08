@@ -6,6 +6,13 @@ package com.example.dispatcher
  */
 object PushFilter {
 
+    /** Постоянные: ongoing, несмахиваемые и foreground-service. Не зависят от содержимого/группы. */
+    fun isPersistent(ongoing: Boolean, flags: Int): Boolean =
+        ongoing ||
+            flags and android.app.Notification.FLAG_ONGOING_EVENT != 0 ||
+            flags and android.app.Notification.FLAG_NO_CLEAR != 0 ||
+            flags and android.app.Notification.FLAG_FOREGROUND_SERVICE != 0
+
     private val COUNT_PATTERNS = listOf(
         Regex("""^\d+\s+(новое\s+)?сообщени[ея](\s+от\s+.+)?$""", RegexOption.IGNORE_CASE),
         Regex("""^\d+\s+нов(ое|ых)\s+сообщени[ей]?$""", RegexOption.IGNORE_CASE),

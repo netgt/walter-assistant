@@ -14,6 +14,16 @@ class PushFilterTest {
     }
 
     @Test
+    fun persistentFlagsAreAlwaysExcluded() {
+        assertTrue(PushFilter.isPersistent(false, android.app.Notification.FLAG_ONGOING_EVENT))
+        assertTrue(PushFilter.isPersistent(false, android.app.Notification.FLAG_NO_CLEAR))
+        assertTrue(PushFilter.isPersistent(false, android.app.Notification.FLAG_FOREGROUND_SERVICE))
+        assertTrue(PushFilter.isPersistent(true, 0))
+        assertFalse(PushFilter.isPersistent(false, 0))
+        assertTrue(PushFilter.shouldSkip("Сводка", "Содержательный текст", isGroupSummary = true, ongoing = true))
+    }
+
+    @Test
     fun countersSkipped() {
         assertTrue(PushFilter.shouldSkip("Max", "1 сообщение от Марии", false, false))
         assertTrue(PushFilter.shouldSkip("Max", "3 новых сообщений", false, false))
