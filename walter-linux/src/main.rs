@@ -21,6 +21,7 @@ mod memory;
 mod messengers;
 mod ocr;
 mod prompt;
+mod quick;
 mod schedule;
 mod schema;
 mod settings;
@@ -48,6 +49,9 @@ use terminal_panel::TerminalPanel;
 
 fn main() -> glib::ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--quick") {
+        return quick::run();
+    }
     if let Some(index) = args.iter().position(|a| a == "--tg-login") {
         let phone = args.get(index + 1).map(|s| s.as_str()).unwrap_or("");
         let installed = std::path::PathBuf::from("/usr/lib/walter/tools/walter-tool-telegram");
