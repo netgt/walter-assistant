@@ -245,7 +245,8 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
             .contains(gtk::StateFlags::BACKDROP);
         cr.set_source_rgba(0.0, 0.0, 0.0, if backdrop { 0.65 } else { 0.50 });
         cr.set_line_width(1.5);
-        rounded_rectangle(cr, 2.0, 2.0, width as f64 - 4.0, height as f64 - 4.0, 12.0);
+        // Совпадает с niri geometry-corner-radius=20, поэтому дуга не срезается.
+        rounded_rectangle(cr, 2.0, 2.0, width as f64 - 4.0, height as f64 - 4.0, 20.0);
         let _ = cr.stroke();
     });
     overlay.add_overlay(&border);
