@@ -216,7 +216,8 @@ object WatchEngine {
         baseUrl: String,
         client: OkHttpClient,
         model: String,
-        reasoningEffort: String
+        reasoningEffort: String,
+        appContext: android.content.Context
     ): Pair<String?, String?> {
         val initialState = executeFileAction(alert, IntendedAction(
             action = "read_file", app = null, title = null, whenStr = null, address = null, reply = null,
@@ -227,7 +228,7 @@ object WatchEngine {
                 buildUserText(alert, listOf(event)) + "\n\nТЕКУЩЕЕ СОСТОЯНИЕ (read_file):\n$initialState"))
         var stateChanged = false
         repeat(8) {
-            val reply = ModelApi.rawMessages(msgs, key, baseUrl, client, model, reasoningEffort)
+            val reply = ModelApi.rawMessages(msgs, key, baseUrl, client, model, reasoningEffort, appContext)
             DebugLog.log("watch-state", "${alert.name}: модель -> ${reply.take(140)}")
             msgs.put(JSONObject().put("role", "assistant").put("content", reply))
             val action = runCatching { parseAction(reply) }.getOrElse { extractAction(reply) }
@@ -339,13 +340,13 @@ object WatchEngine {
             }
             val reply = if (stateful) {
                 stateLocks.getOrPut(alert.id) { Mutex() }.withLock {
-                    runCatching { evaluateWithFileState(alert, event, key, baseUrl, client, model, reasoningEffort) }
+                    runCatching { evaluateWithFileState(alert, event, key, baseUrl, client, model, reasoningEffort, ctx) }
                         .onFailure { DebugLog.log("watch-state", "${alert.name}: ошибка цикла: ${it.message ?: it.javaClass.simpleName}") }
                         .getOrNull()
                 }
             } else {
                 val raw = runCatching {
-                    ModelApi.raw(SYSTEM_PROMPT, buildUserText(alert, listOf(event)), key, baseUrl, client, model, reasoningEffort)
+                    ModelApi.raw(SYSTEM_PROMPT, buildUserText(alert, listOf(event)), key, baseUrl, client, model, reasoningEffort, ctx)
                 }.getOrNull()
                 val (fire, text) = raw?.let { parseFire(it) } ?: (false to null)
                 (if (fire) text else null) to (if (fire) raw?.let { parseFirePrompt(it) } else null)
