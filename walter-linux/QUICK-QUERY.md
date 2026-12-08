@@ -1,6 +1,6 @@
 # Quick Query
 
-`walter-linux --quick` открывает небольшое прозрачное frameless окно по центру экрана. Внутри только одно поле ввода: без заголовка, панели и кнопок.
+`walter-linux --quick` открывает небольшое прозрачное frameless окно по центру экрана. Внутри только одно поле ввода: без заголовка, панели и кнопок. Поле имеет чёрную рамку `#111` и не использует голубой focus ring, outline, shadow или цветную подложку; рамка сохраняется и вне фокуса.
 
 - **Enter** — отправить запрос в беседу Home через общий `walterd`.
 - **Escape** — закрыть без отправки.
@@ -19,3 +19,18 @@ walter-linux --quick
 ```
 
 Quick Query входит в core package `walter-linux`; отдельный пакет не требуется.
+
+## Niri
+
+Чтобы compositor не рисовал собственную голубую focus ring поверх поля, используется window rule:
+
+```kdl
+window-rule {
+    match app-id="dev.walter.app.quick"
+    focus-ring { off; }
+    border { off; }
+    clip-to-geometry false
+}
+```
+
+Правило влияет только на Quick Query. Основные окна Walter сохраняют обычное compositor-оформление.
