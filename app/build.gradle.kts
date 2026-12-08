@@ -62,8 +62,6 @@ android {
     }
 
     packaging {
-        // llama-server запускается как процесс: native executable должен быть извлечён из APK.
-        jniLibs.useLegacyPackaging = true
         resources {
             excludes += setOf(
                 "META-INF/DEPENDENCIES",
@@ -107,8 +105,6 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
     // Биометрический чекпоинт подтверждаемых действий
     implementation("androidx.biometric:biometric:1.1.0")
-    // FragmentActivity + Activity Result API: исправляет requestCode lower-16-bits для SAF.
-    implementation("androidx.fragment:fragment:1.8.9")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
