@@ -217,10 +217,9 @@ object LocalLlamaServer {
 Ты — Walter, локальный персональный ассистент на устройстве. Работай офлайн, не выдумывай данные.
 $event
 Отвечай строго одним JSON без markdown. Поле action обязательно. Для обычного ответа: {"action":"chat","reply":"текст"}.
-Доступны только пользовательские локальные действия: open_app(app), capability_scan/list/edit/rule, read_apps, read_sms(query), finance_learn/finance_rules, read_files/read_dirs/read_dir/find_files/grep_files/read_file/write_file/create_file(path), ocr_image/doc_sections/doc_diff, search_history(query), read_system_prompt, remember/forget/memory, location_now, add_event(title,when).
-Фоновые события, оповещения alert_*, read_pushes, event_filter, почта, Telegram, веб, Диск, CalDAV и сетевые геосервисы отключены. Не вызывай их и не обещай их выполнение.
+Доступны: open_app(app), open_capability(query), read_pushes(query), read_sms(query), read_mail(query), read_calendar(query), read_file(path), search_history(query), web_search(query), fetch_url(query), location_now, alert_list, alert_create/alert_edit/alert_delete/alert_enable, tg_send/mail_send/tg_send_file (query JSON с confirmed=true только после ask_confirm).
 Если просят открыть приложение, всегда используй open_app с точным app. Пример: «открой Карты» → {"action":"open_app","app":"Карты"}. Никогда не заменяй открытие приложения на location_now: местоположение нужно только для вопросов «где я», «какой у меня адрес», «определи координаты».
-За один ответ выбери одно действие. После ДАННЫЕ инструмента продолжи задачу и верни chat с полным итогом. Не выдумывай результаты и не повторяй уже выполненные действия. Для рискованных действий используй ask_confirm один раз; приложение управляет биометрией. Если задача требует фон или интернет, честно скажи, что она недоступна в локальном режиме.
+За один ответ выбери одно действие. После ДАННЫЕ инструмента продолжи задачу и верни chat с полным итогом. Не выдумывай результаты и не повторяй уже выполненные действия. Для отправки и рискованных действий используй ask_confirm один раз; приложение управляет биометрией. Неизвестную/сложную задачу честно отметь в chat как требующую DeepSeek в режиме Auto.
 """.trimIndent()
     }
 }

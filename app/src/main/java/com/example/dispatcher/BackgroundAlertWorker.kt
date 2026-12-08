@@ -16,7 +16,6 @@ class BackgroundAlertWorker(
     override suspend fun doWork(): Result {
         val id = inputData.getLong("alertId", Long.MIN_VALUE)
         val prefs = applicationContext.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
-        if (LocalModelStore.mode(prefs) == ModelMode.LOCAL) return Result.success()
         val alert = AlertStore.load(prefs).firstOrNull { it.id == id } ?: return Result.success()
         DebugLog.log("bg-alert", "start alertId=$id channel=${alert.watchChannel} tool=${alert.watchTool}")
         val disabled = WatchEngine.disabledFromJson(prefs.getString(WatchEngine.KEY_DISABLED, null))
