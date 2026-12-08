@@ -1,6 +1,5 @@
 package com.example.dispatcher
 
-import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -23,13 +22,12 @@ object ModelApi {
         baseUrl: String,
         client: OkHttpClient,
         model: String = ModelSettings.DEFAULT_MODEL,
-        reasoningEffort: String = ModelSettings.DEFAULT_EFFORT,
-        appContext: Context? = null
+        reasoningEffort: String = ModelSettings.DEFAULT_EFFORT
     ): String {
         val msgs = JSONArray()
             .put(JSONObject().put("role", "system").put("content", system))
             .put(JSONObject().put("role", "user").put("content", user))
-        return rawMessages(msgs, key, baseUrl, client, model, reasoningEffort, appContext)
+        return rawMessages(msgs, key, baseUrl, client, model, reasoningEffort)
     }
 
     /** Многоходовый вызов для фонового tool-loop: история передаётся целиком. */
@@ -39,27 +37,8 @@ object ModelApi {
         baseUrl: String,
         client: OkHttpClient,
         model: String = ModelSettings.DEFAULT_MODEL,
-        reasoningEffort: String = ModelSettings.DEFAULT_EFFORT,
-        appContext: Context? = null
+        reasoningEffort: String = ModelSettings.DEFAULT_EFFORT
     ): String {
-        val mode = appContext?.let {
-            LocalModelStore.mode(it.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE))
-        } ?: ModelMode.DEEPSEEK
-        if (appContext != null && mode != ModelMode.DEEPSEEK) {
-            try {
-                val local = LocalLlamaServer.rawMessages(appContext, msgs)
-                if (local.isBlank()) error("Пустой ответ локальной модели")
-                DebugLog.log("model-route", "local background OK")
-                return local
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (mode == ModelMode.LOCAL) {
-                    return "ERR::Локальная модель: ${e.message ?: e.javaClass.simpleName}"
-                }
-                DebugLog.log("model-fallback", "local background -> DeepSeek: ${e.javaClass.simpleName}")
-            }
-        }
         val bodyObject = JSONObject()
             .put("model", model)
             .put("messages", msgs)

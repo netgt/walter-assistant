@@ -544,10 +544,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 var apiKey by remember { mutableStateOf(storedKey) }
                 var modelName by remember { mutableStateOf(ModelSettings.selected(prefs)) }
                 var modelEffort by remember { mutableStateOf(ModelSettings.selectedEffort(prefs)) }
-                var modelMode by remember { mutableStateOf(LocalModelStore.mode(prefs)) }
-                var localModelPath by remember {
-                    mutableStateOf(prefs.getString(Prefs.KEY_LOCAL_MODEL_PATH, "").orEmpty())
-                }
                 var modelChoices by remember { mutableStateOf<List<String>>(emptyList()) }
                 var modelsLoading by remember { mutableStateOf(false) }
                 var modelsError by remember { mutableStateOf<String?>(null) }
@@ -760,7 +756,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             "Верни СТРОГО JSON {\"prompt_ids\":[номера]} — 1-4 id самых подходящих запросов по смыслу, иначе пустой массив. Ничего не придумывай."
                         val user = "ПУШ: ${ev.source}\n${ev.title}\n${ev.text}\n\nПРЕЖНИЕ ПРОМПТЫ:\n" +
                             candidates.mapIndexed { i, p -> "${i + 1}. $p" }.joinToString("\n")
-                        val raw = runCatching { ModelApi.raw(sys, user, apiKey, apiUrl, client, selectedModel(), selectedEffort(), this@MainActivity) }.getOrNull()
+                        val raw = runCatching { ModelApi.raw(sys, user, apiKey, apiUrl, client, selectedModel(), selectedEffort()) }.getOrNull()
                         DebugLog.log("suggest", "model: $key -> ${raw?.take(100) ?: "null"}")
                         val ids = runCatching {
                             val arr = org.json.JSONObject(raw).optJSONArray("prompt_ids")
@@ -849,25 +845,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 ) { res ->
                     locationGranted = res[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
                         res[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-                }
-
-                val localModelPicker = rememberLauncherForActivityResult(
-                    ActivityResultContracts.OpenDocument()
-                ) { uri ->
-                    if (uri == null) return@rememberLauncherForActivityResult
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        val result = LocalModelStore.resolveOrImport(ctx, uri)
-                        withContext(Dispatchers.Main) {
-                            result.onSuccess { file ->
-                                prefs.edit().putString(Prefs.KEY_LOCAL_MODEL_PATH, file.absolutePath).apply()
-                                localModelPath = file.absolutePath
-                                Toast.makeText(ctx, "Модель выбрана: ${file.name}", Toast.LENGTH_SHORT).show()
-                                lifecycleScope.launch { LocalLlamaServer.stop() }
-                            }.onFailure { error ->
-                                Toast.makeText(ctx, "Модель не выбрана: ${error.message}", Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    }
                 }
 
                 LaunchedEffect(showSettings) {
@@ -1245,7 +1222,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     lifecycleScope.launch {
                         val summary = runCatching {
                             val sys = "Дай название из 1-3 слов (без кавычек, без точки в конце) для действия, которое ассистент выполнил по запросу пользователя: «$q»"
-                            ModelApi.raw(sys, q, apiKey, apiUrl, client, selectedModel(), selectedEffort(), this@MainActivity).trim().take(30)
+                            ModelApi.raw(sys, q, apiKey, apiUrl, client, selectedModel(), selectedEffort()).trim().take(30)
                         }.getOrNull()?.takeIf { it.isNotBlank() }
                         if (!summary.isNullOrBlank()) {
                             upsertTask(uid, summary, anchor, 1, 1, done = true, running = false, prompt = q)
@@ -1258,7 +1235,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     lifecycleScope.launch {
                         val sum = runCatching {
                             val sys = "Ты выполнял шаг многошагового плана пользователя. Дай ПОЛНЫЙ итог выполненного шага для пользователя (как твой reply):\nПЛАН: «$planText»\nОСТАЛОСЬ ПОСЛЕ ШАГА: «$remainderText»\nВерни только текст итога, без JSON и кавычек."
-                            ModelApi.raw(sys, "итог шага", apiKey, apiUrl, client, selectedModel(), selectedEffort(), this@MainActivity).trim()
+                            ModelApi.raw(sys, "итог шага", apiKey, apiUrl, client, selectedModel(), selectedEffort()).trim()
                         }.getOrNull()?.takeIf { it.isNotBlank() }
                         if (!sum.isNullOrBlank()) {
                             val cur = messages.getOrNull(idx)
@@ -1706,7 +1683,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                     lifecycleScope.launch {
                                         val sum = runCatching {
                                             val sys = "Ты выполнял шаг многошагового плана пользователя. Дай ПОЛНЫЙ итог выполненного шага для пользователя (как твой reply):\nПЛАН: «$planQ0»\nОСТАЛОСЬ ПОСЛЕ ШАГА: «${PlanFlow.remainder(planQ0, planDone + 1)}»\nВерни только текст итога, без JSON и кавычек."
-                                            ModelApi.raw(sys, "итог шага", apiK, apiUrl, client, selectedModel(), selectedEffort(), this@MainActivity).trim()
+                                            ModelApi.raw(sys, "итог шага", apiK, apiUrl, client, selectedModel(), selectedEffort()).trim()
                                         }.getOrNull()?.takeIf { it.isNotBlank() }
                                         if (!sum.isNullOrBlank()) {
                                             val l = (threads[key] ?: emptyList()).toMutableList()
@@ -1929,7 +1906,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 lifecycleScope.launch {
                                     val summary = runCatching {
                                         val sys = "Придумай очень короткое название (2-5 слов, без кавычек, без точки в конце) для действия, которое ассистент выполнил по запросу пользователя: «$q»"
-                                        ModelApi.raw(sys, q, apiKey, apiUrl, client, selectedModel(), selectedEffort(), this@MainActivity).trim().take(40)
+                                        ModelApi.raw(sys, q, apiKey, apiUrl, client, selectedModel(), selectedEffort()).trim().take(40)
                                     }.getOrNull()?.takeIf { it.isNotBlank() }
                                     if (!summary.isNullOrBlank()) {
                                         upsertTask(runUid, summary, idx, 1, 1, done = true, running = false, prompt = q)
@@ -2286,14 +2263,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         apiKey = apiKey,
                         modelName = modelName,
                         modelEffort = modelEffort,
-                        modelMode = modelMode,
-                        localModelPath = localModelPath,
-                        onModelModeChange = { mode ->
-                            prefs.edit().putString(Prefs.KEY_MODEL_MODE, mode.name).apply()
-                            modelMode = mode
-                            lifecycleScope.launch { LocalLlamaServer.stop() }
-                        },
-                        onPickLocalModel = { localModelPicker.launch(arrayOf("*/*")) },
                         availableModels = modelChoices,
                         modelsLoading = modelsLoading,
                         modelsError = modelsError,
@@ -2876,7 +2845,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
     private suspend fun planQuestionText(plan: String, step: String, key: String, url: String, client: okhttp3.OkHttpClient): String {
         val raw = runCatching {
-            ModelApi.raw(PLAN_QUESTION_SYSTEM, "СЦЕНАРИЙ:\n$plan\n\nТЕКУЩИЙ ШАГ: $step", key, url, client, selectedModel(), selectedEffort(), this@MainActivity)
+            ModelApi.raw(PLAN_QUESTION_SYSTEM, "СЦЕНАРИЙ:\n$plan\n\nТЕКУЩИЙ ШАГ: $step", key, url, client, selectedModel(), selectedEffort())
         }.getOrNull().orEmpty().trim()
         val reply = Regex("\\\"reply\\\"\\s*:\\s*\\\"((?:[^\\\"\\\\]|\\\\.)*)\\\"")
             .find(raw)?.groupValues?.get(1)?.replace("\\n", "\n")?.replace("\\\"", "\"")
@@ -3112,70 +3081,7 @@ $mem
 $mem
 """.trimIndent() + biometricModePrompt()
 
-    private fun knownModelAction(text: String): Boolean {
-        val action = runCatching { parseAction(text) }.getOrNull() ?: extractAction(text) ?: return false
-        val known = DATA_ACTIONS + TERMINAL_TOOLS.map { it.first } + LOCAL_TOOLS.map { it.first } + "ask_confirm"
-        return action.action in known
-    }
-
-    /** Единый backend selector: Local не использует сеть, Auto делает чистый fallback после полного JSON. */
     private suspend fun callModelRaw(messages: JSONArray, key: String): String {
-        val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-        val mode = LocalModelStore.mode(prefs)
-        if (mode == ModelMode.DEEPSEEK) return callDeepSeekRaw(messages, key)
-        return try {
-            val text = LocalLlamaServer.rawMessages(this, messages)
-            if (!knownModelAction(text)) error("Невалидное JSON-действие локальной модели")
-            DebugLog.log("model-route", "local raw OK")
-            text
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (mode == ModelMode.AUTO) {
-                DebugLog.log("model-fallback", "local raw -> DeepSeek: ${e.javaClass.simpleName}")
-                callDeepSeekRaw(messages, key)
-            } else {
-                "ERR::Локальная модель: ${e.message ?: e.javaClass.simpleName}"
-            }
-        }
-    }
-
-    private suspend fun callModelStream(
-        messages: JSONArray,
-        key: String,
-        onDelta: (String) -> Unit
-    ): String {
-        val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-        val mode = LocalModelStore.mode(prefs)
-        if (mode == ModelMode.DEEPSEEK) return callDeepSeekStream(messages, key, onDelta)
-        if (mode == ModelMode.LOCAL) {
-            return try {
-                val text = LocalLlamaServer.streamMessages(this, messages, onDelta)
-                if (!knownModelAction(text)) error("Невалидное JSON-действие локальной модели")
-                DebugLog.log("model-route", "local stream OK")
-                text
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                "ERR::Локальная модель: ${e.message ?: e.javaClass.simpleName}"
-            }
-        }
-        // Auto буферизует локальный JSON, чтобы при fallback не смешивать частичный текст двух моделей.
-        return try {
-            val text = LocalLlamaServer.rawMessages(this, messages)
-            if (!knownModelAction(text)) error("Невалидное JSON-действие локальной модели")
-            withContext(Dispatchers.Main) { onDelta(text) }
-            DebugLog.log("model-route", "local stream OK (buffered Auto)")
-            text
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            DebugLog.log("model-fallback", "local stream -> DeepSeek: ${e.javaClass.simpleName}")
-            callDeepSeekStream(messages, key, onDelta)
-        }
-    }
-
-    private suspend fun callDeepSeekRaw(messages: JSONArray, key: String): String {
         if (key.isBlank()) return "ERR::Сначала добавь ключ DeepSeek API («+» → «Настройки»)"
         val baseUrl = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
             .getString(Prefs.KEY_BASE_URL, BASE_URL) ?: BASE_URL
@@ -3232,7 +3138,7 @@ $mem
     }
 
     /** Стриминг-вызов: токены приходят через onDelta, полный текст — возврат. */
-    private suspend fun callDeepSeekStream(
+    private suspend fun callModelStream(
         messages: JSONArray,
         key: String,
         onDelta: (String) -> Unit
@@ -6774,10 +6680,6 @@ private fun SettingsScreen(
     apiKey: String,
     modelName: String,
     modelEffort: String,
-    modelMode: ModelMode,
-    localModelPath: String,
-    onModelModeChange: (ModelMode) -> Unit,
-    onPickLocalModel: () -> Unit,
     availableModels: List<String>,
     modelsLoading: Boolean,
     modelsError: String?,
@@ -6814,7 +6716,6 @@ private fun SettingsScreen(
     var effortInput by remember(modelEffort) { mutableStateOf(modelEffort) }
     var modelMenu by remember { mutableStateOf(false) }
     var effortMenu by remember { mutableStateOf(false) }
-    var modeMenu by remember { mutableStateOf(false) }
     val effortOptions = listOf(
         "" to "По умолчанию",
         "low" to "Низкое",
@@ -6959,60 +6860,6 @@ private fun SettingsScreen(
             RoundIconButton(R.drawable.ic_check, "Сохранить") {
                 onModelSave(urlInput.trim(), keyInput.trim(), modelInput.trim(), effortInput)
             }
-
-            SectionHeader("Локальная модель")
-            Text("Режим работы", fontSize = 13.sp, color = DsHint)
-            Spacer(Modifier.height(4.dp))
-            Box(Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = modelMode.label,
-                    onValueChange = { },
-                    readOnly = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    trailingIcon = {
-                        Text(
-                            "▾",
-                            color = DsIcon,
-                            modifier = Modifier.clickable { modeMenu = true }.padding(10.dp)
-                        )
-                    }
-                )
-                DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
-                    ModelMode.entries.forEach { mode ->
-                        DropdownMenuItem(
-                            text = { Text(mode.label) },
-                            onClick = {
-                                onModelModeChange(mode)
-                                modeMenu = false
-                            }
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            TextButton(onClick = onPickLocalModel) { Text("Выбрать GGUF-файл модели") }
-            if (localModelPath.isNotBlank()) {
-                val selected = File(localModelPath)
-                Text(selected.name, fontSize = 12.sp, color = DsText)
-                Text(
-                    localModelPath,
-                    fontSize = 10.sp,
-                    color = DsHint,
-                    fontFamily = Mono,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (selected.isFile) {
-                    Text("Размер: ${LocalModelStore.formatSize(selected)}", fontSize = 11.sp, color = DsHint)
-                }
-            } else if (modelMode != ModelMode.DEEPSEEK) {
-                Text("Для Auto/Local сначала выберите GGUF-файл.", fontSize = 11.sp, color = Color(0xFFC0554C))
-            }
-            Text(
-                "Модель не входит в APK и не копируется из Download повторно. Auto сначала использует локальную модель и при ошибке переходит на DeepSeek; «Только локально» не делает внешних запросов.",
-                fontSize = 11.sp, color = DsHint, lineHeight = 16.sp
-            )
 
             SectionHeader("Безопасность")
             Row(
