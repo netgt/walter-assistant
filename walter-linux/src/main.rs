@@ -482,7 +482,7 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     transcript.set_link_handler(open_link.clone());
     {
         let history = history::History::load();
-        render_history(&transcript, &history.entries);
+        render_history(&transcript, &history.entries, false);
     }
 
     let (sender, receiver) = std::sync::mpsc::channel::<UiEvent>();
@@ -543,7 +543,7 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
             let chat_fade = chat_ui.clone();
             let scrolled_fade = scrolled_ui.clone();
             chat_fade.clear();
-            render_history(&chat_fade, &history);
+            render_history(&chat_fade, &history, running);
             if name == "Новая беседа" {
                 chat_fade.status_bubble("Новая беседа. Именованная история поднимается по команде.");
             }
@@ -881,9 +881,15 @@ fn tool_button(icon: &str, tooltip: &str) -> Button {
     button
 }
 
-/// Рендерит всю историю в ленту без ограничений: разделитель на смене дня
+fn history_step_is_active(entries: &[history::Entry], index: usize, running: bool) -> bool {
+    running
+        && entries.iter().rposition(|entry| entry.role == "step") == Some(index)
+        && !entries.iter().skip(index + 1).any(|entry| entry.role == "assistant")
+}
+
+/// Рендерит всю историю в ленту без ограничений: разделитель на смену дня
 /// (из `Entry.at` формата `DD.MM.YYYY HH:MM:SS`) и баблы с реальным временем.
-fn render_history(transcript: &Transcript, entries: &[history::Entry]) {
+fn render_history(transcript: &Transcript, entries: &[history::Entry], running: bool) {
     let mut last_day: Option<String> = None;
     let mut index = 0usize;
     while index < entries.len() {
@@ -897,12 +903,21 @@ fn render_history(transcript: &Transcript, entries: &[history::Entry]) {
         }
         if entry.role == "step" {
             let reasoning = entries.get(index + 1).filter(|next| next.role == "reasoning");
-            transcript.history_step_at(&entry.content, reasoning.map(|entry| entry.content.as_str()).unwrap_or(""), &entry.at);
+            let reasoning_text = reasoning.map(|entry| entry.content.as_str()).unwrap_or("");
+            if history_step_is_active(entries, index, running) {
+                transcript.history_step_active_at(&entry.content, reasoning_text, &entry.at);
+            } else {
+                transcript.history_step_at(&entry.content, reasoning_text, &entry.at);
+            }
             index += if reasoning.is_some() { 2 } else { 1 };
             continue;
         }
         if entry.role == "reasoning" {
-            transcript.history_step_at("Думаю", &entry.content, &entry.at);
+            if running && index + 1 == entries.len() {
+                transcript.history_step_active_at("Думаю", &entry.content, &entry.at);
+            } else {
+                transcript.history_step_at("Думаю", &entry.content, &entry.at);
+            }
         } else if entry.role == "mail_cards" {
             if let Ok(items) = serde_json::from_str::<Vec<crate::ui_event::MailCardData>>(&entry.content) {
                 transcript.mail_cards_at(&items, &entry.at);
@@ -1366,7 +1381,22 @@ fn install_css() {
 
 #[cfg(test)]
 mod tests {
-    use super::stream_preview;
+    use super::{history, history_step_is_active, stream_preview};
+
+    #[test]
+    fn history_restore_marks_only_unfinished_last_step_active() {
+        let entry = |role: &str| history::Entry { role: role.to_string(), content: String::new(), at: String::new() };
+        let entries = vec![entry("user"), entry("step"), entry("reasoning")];
+        assert!(history_step_is_active(&entries, 1, true));
+        assert!(!history_step_is_active(&entries, 1, false));
+        let mut completed = entries.clone();
+        completed.push(entry("assistant"));
+        assert!(!history_step_is_active(&completed, 1, true));
+        let mut two_steps = entries;
+        two_steps.push(entry("step"));
+        assert!(!history_step_is_active(&two_steps, 1, true));
+        assert!(history_step_is_active(&two_steps, 3, true));
+    }
 
     #[test]
     fn stream_shows_partial_reply_not_json() {

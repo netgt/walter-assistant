@@ -443,6 +443,18 @@ impl Transcript {
         self.container.append(&row.root.clone());
     }
 
+    /// Восстановленный активный шаг Quick/CLI: продолжает blink и принимает
+    /// последующие reasoning/delta/reply как текущий StepRow.
+    pub fn history_step_active_at(&self, title: &str, reasoning: &str, time: &str) {
+        let row = StepRow::new(title, time);
+        row.set_phase(if title == "Думаю" { Phase::Thinking } else { Phase::Tool });
+        if !reasoning.trim().is_empty() {
+            row.append_reasoning(reasoning);
+        }
+        self.container.append(&row.root.clone());
+        *self.current.borrow_mut() = Some(row);
+    }
+
     /// Событие размышления модели: при необходимости начинает новый шаг «Думаю».
     pub fn step_reasoning(&self, delta: &str) {
         let current = self.current.borrow().as_ref().map(|row| row.phase());

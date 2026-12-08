@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.27.1:
+
+- restore Home во время Quick/CLI помечает последний незавершённый step активным, запускает blink и сохраняет current StepRow;
+- последующие reasoning/delta/reply продолжают этот step вместо исчезновения/ответа «из ниоткуда»; завершённые steps остаются Done;
+- regression test: первый/последний active, completed=false;
+- live двукратный reopen: ACTIVE_RESTORE_EVENTS=2, RESTORE_REPLY=true;
+- Settings: внутренняя рамка radius20 совпадает с niri, внешняя focus-ring/border отключена по точному title; одинарная рамка и целые углы подтверждены;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.27.0 — live stream Quick/CLI в основном GTK:
 
 - backend `Request::Run.shared` и `run_query_shared`: Quick/CLI events идут origin + GTK subscribers;
