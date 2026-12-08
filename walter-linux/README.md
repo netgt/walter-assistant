@@ -4,6 +4,16 @@
 
 ## Статус
 
+v0.26.0 — Quick Query:
+
+- `walter-linux --quick`: centered прозрачное frameless mini window с одним Entry, без заголовка и кнопок;
+- Enter отправляет запрос в Home через общий walterd, backend ack закрывает overlay без ожидания ответа;
+- Escape отменяет, ошибка сохраняет текст и позволяет повторить Enter;
+- fade+slide open/close 140ms, `gtk-enable-animations=false` отключает анимацию;
+- результат сохраняется и доступен при последующем открытии основного окна Home;
+- integration: query exit0/688ms, Escape exit0/733ms, HOME_QUICK_REPLY=true; 2 unit tests;
+- QUICK-QUERY.md, Privacy audit и Release core/tools/cli/SHA256.
+
 v0.25.1:
 
 - внешние письма, Telegram/MAX messages и другие app updates больше не становятся ни системными уведомлениями, ни картами Walter;
