@@ -325,7 +325,23 @@ pub fn append_markdown(parent: &gtk::Box, text: &str, on_link: &LinkHandler) {
             label.set_wrap_mode(gtk::pango::WrapMode::Char);
             label.set_xalign(0.0);
             label.set_halign(gtk::Align::Start);
-            parent.append(&label);
+            if ascii_table {
+                // Широкая таблица прокручивается внутри сообщения и не задаёт
+                // минимальную ширину всей ленты/панели чата.
+                let scroll = gtk::ScrolledWindow::builder()
+                    .child(&label)
+                    .hscrollbar_policy(gtk::PolicyType::Automatic)
+                    .vscrollbar_policy(gtk::PolicyType::Never)
+                    .build();
+                scroll.set_propagate_natural_width(false);
+                scroll.set_min_content_width(0);
+                scroll.set_size_request(0, -1);
+                scroll.set_hexpand(true);
+                scroll.add_css_class("chat-code-scroll");
+                parent.append(&scroll);
+            } else {
+                parent.append(&label);
+            }
         } else if !block.trim().is_empty() {
             append_bubble(parent, BubbleKind::Agent, block.trim_end(), on_link);
         }

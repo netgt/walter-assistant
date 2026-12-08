@@ -249,8 +249,12 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     chat_box.set_overflow(gtk::Overflow::Hidden);
     chat_box.add_css_class("walter-transcript");
     chat_box.set_vexpand(false);
+    chat_box.set_hexpand(true);
+    chat_box.set_size_request(0, -1);
     let scrolled = ScrolledWindow::builder().child(&chat_box).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
     scrolled.set_overflow(gtk::Overflow::Hidden);
+    scrolled.set_propagate_natural_width(false);
+    scrolled.set_min_content_width(0);
 
     // --- Композер: многострочный TextView растёт по мере переноса текста ---
     let entry = gtk::TextView::new();
@@ -315,6 +319,10 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
 
     let chat_root = GtkBox::new(Orientation::Vertical, 0);
     chat_root.set_overflow(gtk::Overflow::Hidden);
+    chat_root.set_hexpand(true);
+    // Paned должен уметь сжимать чат при открытии правой панели; естественная
+    // ширина длинного кода/таблиц не должна раздвигать окно или уводить текст.
+    chat_root.set_size_request(0, -1);
     chat_root.append(&scrolled);
     chat_root.append(&input_row);
 
@@ -323,12 +331,14 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     let browser_panel = BrowserPanel::new(config.browser_executable.clone());
     let document_panel = DocumentPanel::new();
     let tool_stack = gtk::Stack::new();
+    tool_stack.set_size_request(0, -1);
     tool_stack.add_named(&terminal_panel.root, Some("terminal"));
     tool_stack.add_named(&browser_panel.root, Some("browser"));
     tool_stack.add_named(&document_panel.root, Some("document"));
 
     let tool_root = GtkBox::new(Orientation::Vertical, 0);
     tool_root.add_css_class("walter-tool-panel");
+    tool_root.set_size_request(0, -1);
     tool_root.append(&tool_stack);
 
     let revealer = gtk::Revealer::new();
@@ -339,6 +349,10 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
 
     let paned = gtk::Paned::new(Orientation::Horizontal);
     paned.set_wide_handle(false);
+    paned.set_shrink_start_child(true);
+    paned.set_shrink_end_child(true);
+    paned.set_resize_start_child(true);
+    paned.set_resize_end_child(true);
     paned.set_start_child(Some(&chat_root));
     // По умолчанию правой панели нет в дереве Paned: чат занимает всю ширину.
     // Revealer присоединяется только при явном открытии инструмента.

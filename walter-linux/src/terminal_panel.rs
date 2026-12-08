@@ -3,8 +3,28 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk4 as gtk;
+use gtk::prelude::*;
 use gtk::{glib, Box as GtkBox, Orientation};
 use vte4::prelude::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipboardAction {
+    None,
+    Copy,
+    Paste,
+}
+
+/// Явные shortcuts встроенного VTE. Ctrl+C без выделения остаётся SIGINT.
+fn clipboard_action(key: gtk::gdk::Key, ctrl: bool, shift: bool, has_selection: bool) -> ClipboardAction {
+    let key = key.to_lower();
+    if ctrl && key == gtk::gdk::Key::v {
+        return ClipboardAction::Paste;
+    }
+    if ctrl && key == gtk::gdk::Key::c && (shift || has_selection) {
+        return ClipboardAction::Copy;
+    }
+    ClipboardAction::None
+}
 
 /// Известные терминальные эмуляторы, у которых команда запуска задаётся
 /// флагом `-e` / `--command` (или последним аргументом-оболочкой без флага).
@@ -138,6 +158,8 @@ pub struct TerminalPanel {
 impl TerminalPanel {
     pub fn new(command_line: String) -> Self {
         let root = GtkBox::new(Orientation::Vertical, 0);
+        root.set_hexpand(true);
+        root.set_size_request(0, -1);
         let terminal = vte4::Terminal::builder().scrollback_lines(10_000).build();
         terminal.add_css_class("walter-terminal");
         // VTE берёт цвета из своего API, а не из CSS: светлая тема в тон окну.
@@ -147,6 +169,30 @@ impl TerminalPanel {
         terminal.set_hexpand(true);
         terminal.set_vexpand(true);
         root.append(&terminal);
+
+        let clipboard_terminal = terminal.clone();
+        let key_controller = gtk::EventControllerKey::new();
+        key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+        key_controller.connect_key_pressed(move |_, key, _, state| {
+            let action = clipboard_action(
+                key,
+                state.contains(gtk::gdk::ModifierType::CONTROL_MASK),
+                state.contains(gtk::gdk::ModifierType::SHIFT_MASK),
+                clipboard_terminal.has_selection(),
+            );
+            match action {
+                ClipboardAction::Copy => {
+                    clipboard_terminal.copy_clipboard_format(vte4::Format::Text);
+                    glib::Propagation::Stop
+                }
+                ClipboardAction::Paste => {
+                    clipboard_terminal.paste_clipboard();
+                    glib::Propagation::Stop
+                }
+                ClipboardAction::None => glib::Propagation::Proceed,
+            }
+        });
+        terminal.add_controller(key_controller);
 
         let command = if command_line.trim().is_empty() {
             "bash".to_string()
@@ -201,6 +247,18 @@ impl TerminalPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_shortcuts_cover_copy_paste_and_preserve_interrupt() {
+        let c = gtk::gdk::Key::c;
+        let v = gtk::gdk::Key::v;
+        assert_eq!(clipboard_action(v, true, false, false), ClipboardAction::Paste);
+        assert_eq!(clipboard_action(v, true, true, false), ClipboardAction::Paste);
+        assert_eq!(clipboard_action(c, true, true, false), ClipboardAction::Copy);
+        assert_eq!(clipboard_action(c, true, false, true), ClipboardAction::Copy);
+        assert_eq!(clipboard_action(c, true, false, false), ClipboardAction::None);
+        assert_eq!(clipboard_action(v, false, false, false), ClipboardAction::None);
+    }
 
     #[test]
     fn plain_fish_kept_as_is() {

@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.27.2 — встроенный terminal panel:
+
+- transcript/chat_root/scrolled/tool panel получили явный zero-min-width и Paned shrink/resize contract;
+- широкие ASCII tables прокручиваются внутри сообщения и больше не раздвигают чат/окно;
+- VTE key controller: Ctrl+V и Ctrl+Shift+V вставляют, Ctrl+Shift+C копирует, Ctrl+C копирует только при выделении и иначе остаётся SIGINT;
+- unit test shortcuts + реальный VTE round-trip: paste=true, selection=true, copy=true;
+- screenshot: transcript остаётся в левой половине при открытом terminal;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.27.1:
 
 - restore Home во время Quick/CLI помечает последний незавершённый step активным, запускает blink и сохраняет current StepRow;
