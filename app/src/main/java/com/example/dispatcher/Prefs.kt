@@ -7,6 +7,8 @@ object Prefs {
     const val KEY_BASE_URL = "base_url"
     const val KEY_MODEL = "model_name"
     const val KEY_REASONING_EFFORT = "model_reasoning_effort"
+    const val KEY_MODEL_MODE = "model_mode"
+    const val KEY_LOCAL_MODEL_PATH = "local_model_path"
     const val KEY_MESSAGES = "messages"
     const val KEY_LAST = "last_user"
     const val KEY_PENDING = "pending_events"

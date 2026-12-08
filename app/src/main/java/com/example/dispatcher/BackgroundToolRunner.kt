@@ -55,7 +55,7 @@ object BackgroundToolRunner {
                     "PARAM (исходные данные вызовов): ${alert.watchParam.ifBlank { "{}" }}\n" +
                     "ДАННЫЕ ОСНОВНОГО ИНСТРУМЕНТА (уже выполнен, не вызывай повторно без нужды):\n${primaryData ?: "(не требуется)"}"))
         repeat(6) {
-            val reply = ModelApi.rawMessages(msgs, key, baseUrl, http, model, reasoningEffort)
+            val reply = ModelApi.rawMessages(msgs, key, baseUrl, http, model, reasoningEffort, ctx)
             if (WatchEngine.isFireJson(reply)) {
                 val (fire, text) = WatchEngine.parseFire(reply)
                 val expected = requiredArtifacts(alert)
