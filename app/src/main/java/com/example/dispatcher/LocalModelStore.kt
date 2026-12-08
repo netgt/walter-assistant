@@ -8,9 +8,9 @@ import java.io.File
 
 /** Выбор режима и внешнего GGUF-файла; модель никогда не включается в APK. */
 enum class ModelMode(val label: String) {
-    DEEPSEEK("Только DeepSeek"),
-    AUTO("Авто: локально, затем DeepSeek"),
-    LOCAL("Только локально")
+    DEEPSEEK("Только облачная модель"),
+    AUTO("Авто: локальная → облачная"),
+    LOCAL("Только локальная модель")
 }
 
 object LocalModelStore {
