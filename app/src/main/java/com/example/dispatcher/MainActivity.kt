@@ -562,10 +562,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     }
                 }
                 var apiUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_BASE_URL, BASE_URL) ?: BASE_URL) }
-                var showSettings by remember { mutableStateOf(storedKey.isBlank()) }
-                LaunchedEffect(showSettings) {
-                    if (showSettings && apiUrl.isNotBlank() && apiKey.isNotBlank()) loadModels(apiUrl, apiKey)
+                var modelProfiles by remember { mutableStateOf(ModelProfiles.load(ctx, prefs)) }
+                var activeProfileId by remember { mutableStateOf(ModelProfiles.active(ctx, prefs).id) }
+                fun applyProfileState(profile: ModelProfile) {
+                    activeProfileId = profile.id
+                    apiUrl = profile.url
+                    apiKey = profile.key
+                    modelName = profile.model
+                    modelEffort = profile.effort
                 }
+                var showSettings by remember { mutableStateOf(storedKey.isBlank()) }
                 var biometricGateOn by remember { mutableStateOf(BiometricGate.isEnabled(prefs)) }
                 var biometricPromptActive by remember { mutableStateOf(false) }
                 var smsGranted by remember { mutableStateOf(false) }
@@ -619,6 +625,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 var searchProvider by remember { mutableStateOf(prefs.getString(Prefs.KEY_SEARCH_PROVIDER, "ddg") ?: "ddg") }
                 var yandexKey by remember { mutableStateOf(SecurePrefs.read(ctx, prefs, Prefs.KEY_YANDEX_KEY, "")) }
                 var yandexUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_YANDEX_URL, YANDEX_SEARCH_URL) ?: YANDEX_SEARCH_URL) }
+                var deepseekSearchUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_URL, "") ?: "") }
+                var deepseekSearchKey by remember { mutableStateOf(SecurePrefs.read(ctx, prefs, Prefs.KEY_DEEPSEEK_SEARCH_KEY, "")) }
                 var streamTick by remember { mutableStateOf(0) }
                 var isStreaming by remember { mutableStateOf(false) }
                 // плавающий трекер долгих задач (правый верхний угол)
@@ -979,6 +987,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             yandexUrl = v
                             prefs.edit().putString(Prefs.KEY_YANDEX_URL, v).apply()
                         }
+                        "search.deepseek.url" -> {
+                            deepseekSearchUrl = v
+                            prefs.edit().putString(Prefs.KEY_DEEPSEEK_SEARCH_URL, v).apply()
+                        }
+                        "search.deepseek.key" -> {
+                            deepseekSearchKey = v
+                            prefs.edit().putString(Prefs.KEY_DEEPSEEK_SEARCH_KEY, SecurePrefs.encrypt(ctx, v)).apply()
+                        }
                         "geo.key" -> {
                             geoKey = v
                             prefs.edit().putString(Prefs.KEY_GEO_KEY, v).apply()
@@ -1158,9 +1174,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 onEvents = { replyEvents = it },
                                 onTool = { t -> usedTools = usedTools + t; planTools += t }
                             )
-                            val cardEvents = if (usedTools.any { it in EVENT_LIST_ACTIONS }) replyEvents else emptyList()
-                            val shownTools = usedTools.filter { it != "chat" }
-                            val tLine = if (shownTools.isNotEmpty()) "[[tools:" + shownTools.joinToString(",") + "]]" else ""
+                            val resultFiles = if (usedTools.any { it in FILE_RESULT_ACTIONS }) replyFiles else emptyList()
                             if (reply.contains("\u0000CONFIRM::") || reply.startsWith("CONFIRM::")) {
                                 val (_, confirmText0) = splitConfirmReply(reply)
                                 val confirmText = confirmText0
@@ -1184,7 +1198,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 requestBioConfirm(confirmList.last(), ev, key)
                                 return@launch
                             }
-                            val finalList = (threads[key] ?: withUser).dropLast(1) + Msg(false, reply, files = replyFiles, events = cardEvents, toolsChain = shownTools)
+                            val finalList = (threads[key] ?: withUser).dropLast(1) + Msg(false, reply, files = resultFiles)
                             threads = threads + (key to finalList)
                             saveThread(prefs, key, finalList)
                             rememberText("agent", reply, key)
@@ -1916,8 +1930,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 removeTask(runUid)
                                 bubbleDone = false
                             }
-                            val cardEvents = if (usedTools.any { it in EVENT_LIST_ACTIONS }) replyEvents else emptyList()
-                            messages[curIdx] = Msg(false, "Готово\n" + reply, files = replyFiles, events = cardEvents, toolsChain = listOfNotNull(pendingTool))
+                            val resultFiles = if (usedTools.any { it in FILE_RESULT_ACTIONS }) replyFiles else emptyList()
+                            messages[curIdx] = Msg(false, reply, files = resultFiles)
                             persist()
                             rememberText("agent", reply, "main")
                             alerts = AlertStore.load(prefs)
@@ -2017,6 +2031,23 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         }.getOrDefault("")
                         if (text.isNotBlank()) {
                             messages += Msg(false, "", EventInfo("push", "Тест", "", text, System.currentTimeMillis()))
+                            persist()
+                            scrollSignal++
+                        }
+                    }
+                }
+                // e2e (DEBUG): mail-карточка с исходным pkg для проверки открытия приложения.
+                LaunchedEffect(Unit) {
+                    val b64 = intent.getStringExtra("e2e_mail_b64")
+                    if (b64 != null && BuildConfig.DEBUG) {
+                        intent.removeExtra("e2e_mail_b64")
+                        delay(800)
+                        val raw = runCatching {
+                            String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8)
+                        }.getOrDefault("")
+                        val parts = raw.split('|', limit = 3)
+                        if (parts.size == 3) {
+                            messages += Msg(false, "", EventInfo("mail", parts[0], "", parts[2], System.currentTimeMillis(), pkg = parts[1]))
                             persist()
                             scrollSignal++
                         }
@@ -2190,7 +2221,22 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     onReply = { e ->
                         when (e.kind) {
                             "sms" -> openApp("Сообщения")
-                            "mail" -> openApp(if (e.source.contains("gmail", true)) "Gmail" else "Почта")
+                            "mail" -> {
+                                val pkg = e.pkg.orEmpty()
+                                val opened = if (pkg.isNotBlank()) runCatching {
+                                    val launch = packageManager.getLaunchIntentForPackage(pkg)
+                                    if (launch != null) {
+                                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        startActivity(launch)
+                                        true
+                                    } else false
+                                }.getOrDefault(false) else false
+                                if (!opened) {
+                                    val source = e.source.trim()
+                                    if (source.isNotBlank()) openApp(source)
+                                    else openApp(if (e.source.contains("gmail", true)) "Gmail" else "Почта")
+                                }
+                            }
                             "telegram" -> openApp("Telegram")
                             else -> PushReply.open(e, ctx)
                         }
@@ -2251,7 +2297,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             MailAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_MAIL_ACCOUNTS, "")),
                             CalDavAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_CALDAV_ACCOUNTS, "")),
                             DiskAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_DISK_ACCOUNTS, "")),
-                            SecurePrefs.read(ctx, prefs, Prefs.KEY_DISK_TOKEN, "")
+                            SecurePrefs.read(ctx, prefs, Prefs.KEY_DISK_TOKEN, ""),
+                            prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_URL, "") ?: "",
+                            SecurePrefs.read(ctx, prefs, Prefs.KEY_DEEPSEEK_SEARCH_KEY, "")
                         )
                     }
                 )
@@ -2263,22 +2311,32 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         apiKey = apiKey,
                         modelName = modelName,
                         modelEffort = modelEffort,
+                        profiles = modelProfiles,
+                        activeProfileId = activeProfileId,
+                        onSelectProfile = { id ->
+                            ModelProfiles.select(ctx, prefs, id)?.let { selected ->
+                                modelProfiles = ModelProfiles.load(ctx, prefs)
+                                applyProfileState(selected)
+                            }
+                        },
+                        onAddProfile = {
+                            val added = ModelProfiles.add(ctx, prefs)
+                            ModelProfiles.select(ctx, prefs, added.id)
+                            modelProfiles = ModelProfiles.load(ctx, prefs)
+                            applyProfileState(added)
+                        },
+                        onRemoveProfile = {
+                            modelProfiles = ModelProfiles.remove(ctx, prefs, activeProfileId)
+                            applyProfileState(ModelProfiles.active(ctx, prefs))
+                        },
+                        onProfileChanged = { profile ->
+                            modelProfiles = ModelProfiles.update(ctx, prefs, profile)
+                            applyProfileState(profile)
+                        },
                         availableModels = modelChoices,
                         modelsLoading = modelsLoading,
                         modelsError = modelsError,
                         onLoadModels = { url, key -> loadModels(url, key) },
-                        onModelSave = { url, key, model, effort ->
-                            prefs.edit()
-                                .putString(Prefs.KEY_BASE_URL, url)
-                                .putString(Prefs.KEY_MODEL, model.ifBlank { ModelSettings.DEFAULT_MODEL })
-                                .putString(Prefs.KEY_REASONING_EFFORT, effort)
-                                .putString(Prefs.KEY_API, SecurePrefs.encrypt(ctx, key))
-                                .apply()
-                            apiUrl = url
-                            apiKey = key
-                            modelName = model.ifBlank { ModelSettings.DEFAULT_MODEL }
-                            modelEffort = effort
-                        },
                         cardActions = cardActions,
                         rsshubUrl = prefs.getString(Prefs.KEY_RSSHUB_URL, "") ?: "",
                         corsUrl = prefs.getString(Prefs.KEY_CORS_LOL_URL, "") ?: "",
@@ -3610,14 +3668,15 @@ $mem
 
     /** Инструменты, чьи списки показываются карточками событий (SMS/пуши/почта/календарь). */
     private val EVENT_LIST_ACTIONS = setOf("read_sms", "read_pushes", "read_mail", "read_calendar", "tg_history")
+    private val FILE_RESULT_ACTIONS = setOf("write_file", "create_file", "disk_download", "mail_download", "tg_download")
 
     /** Сообщение модели после исполнения инструмента. */
     private fun dataPrompt(action: String, data: String): String {
         val extra = when {
             action in LISTING_ACTIONS ->
-                " Список файлов уже показан пользователю карточками — в reply не переписывай его, дай только краткую сводку (1-2 строки)."
+                " Промежуточные списки файлов пользователю не показываются. Ответь конкретно по запросу; если список нужен для ответа, включи его в reply."
             action in EVENT_LIST_ACTIONS ->
-                " Список уже показан пользователю карточками (с ветками ответов) — в reply не переписывай его, дай только краткую сводку (1-2 строки); если это анализ трат — только аналитику."
+                " Промежуточные карточки событий пользователю не показываются. Ответь конкретно по запросу; для анализа дай только аналитику, для списка — нужные элементы в reply."
             action == "alert_list" || action == "capability_list" ->
                 " В reply верни текст ДАННЫХ ПОЛНОСТЬЮ КАК ЕСТЬ, без переписывания, вступлений и сокращений."
             action == "write_file" || action == "create_file" || action == "disk_download" ->
@@ -4958,6 +5017,8 @@ $mem
         val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
         val yandexKey = SecurePrefs.read(this, prefs, Prefs.KEY_YANDEX_KEY, "").trim()
         val yandexUrl = prefs.getString(Prefs.KEY_YANDEX_URL, YANDEX_SEARCH_URL) ?: YANDEX_SEARCH_URL
+        val deepUrl = prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_URL, "")?.trim().orEmpty()
+        val deepKey = SecurePrefs.read(this, prefs, Prefs.KEY_DEEPSEEK_SEARCH_KEY, "").trim()
 
         fun empty(s: String): Boolean = s.contains("ничего не найдено") || s.startsWith("Поиск не удался") ||
             s.startsWith("Поиск не дал") || s.contains("лимит запросов") || s.contains("не завершился")
@@ -4976,21 +5037,36 @@ $mem
 
         val ddgOk = !empty(ddg)
         val yandexOk = !empty(yandex)
+        var deep = ""
+        if (deepUrl.isNotBlank() && deepKey.isNotBlank()) {
+            onEngine("Ищу через DeepSeek…")
+            deep = runCatching { deepseekSearch(q, deepUrl, deepKey) }.getOrElse { "Поиск не дал ответа: ${it.message}" }
+        }
+        val deepOk = deep.isNotBlank() && !empty(deep)
         val parts = mutableListOf<String>()
         if (ddgOk) parts += "## DuckDuckGo\n" + ddg.trim()
         if (yandexOk) parts += "## Яндекс\n" + yandex.trim()
+        if (deepOk) parts += "## DeepSeek\n" + deep.trim()
         if (parts.isEmpty()) {
             return when {
                 yandexNote.isNotBlank() -> "Поиск не дал результатов в DuckDuckGo, а $yandexNote."
                 else -> "Поиск не дал результатов ни в DuckDuckGo, ни в Яндексе."
             }
         }
-        val head = "Веб-поиск (оба движка) «$q»:"
+        val head = "Веб-поиск «$q»:"
         val notes = mutableListOf<String>()
         if (!ddgOk) notes += "DuckDuckGo не ответил"
         if (!yandexOk) notes += if (yandexNote.isNotBlank()) yandexNote else "Яндекс не ответил"
+        if (deepUrl.isNotBlank() && deepKey.isNotBlank() && !deepOk) notes += "DeepSeek не ответил"
         return (listOf(head) + parts + if (notes.isEmpty()) emptyList() else listOf("(не ответили: " + notes.joinToString("; ") + ")")).joinToString("\n\n")
     }
+
+    /** Дополнительный AI-провайдер: явно отличает live search ответа от знаний модели. */
+    private suspend fun deepseekSearch(q: String, url: String, key: String): String = ModelApi.raw(
+        "Ты — провайдер AI-поиска Walter. Если API/модель поддерживает веб-поиск, используй его и дай источники. " +
+            "Если live-доступа к вебу нет, честно скажи об этом и дай только справку из знаний модели; не выдумывай ссылки или свежие факты.",
+        q, key, url, client, ModelSettings.DEFAULT_MODEL, selectedEffort()
+    )
 
     private suspend fun ddgSearch(q: String): String {
         val url = "https://lite.duckduckgo.com/lite/?q=" + URLEncoder.encode(q, "UTF-8") + "&kl=ru-ru"
@@ -5778,8 +5854,6 @@ private fun ToolSettingsBlock(cardActions: CardActions) {
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(g.tools, fontSize = 10.sp, color = DsHint, fontFamily = Mono, lineHeight = 14.sp)
-                Spacer(Modifier.height(3.dp))
-                Text(g.hint, fontSize = 11.sp, color = DsHint, fontFamily = Mono, lineHeight = 15.sp)
                 if (expanded) {
                     if (isTelegram) {
                         Spacer(Modifier.height(8.dp))
@@ -6347,6 +6421,23 @@ private fun VoiceEqualizer(level: Float, hint: String?, modifier: Modifier = Mod
 }
 
 @Composable
+private fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 7.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White)
+            .border(1.dp, DsBorder, RoundedCornerShape(16.dp))
+            .padding(14.dp)
+    ) {
+        Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = DsText)
+        Spacer(Modifier.height(12.dp))
+        content()
+    }
+}
+
+@Composable
 private fun SectionHeader(title: String) {
     Spacer(Modifier.height(20.dp))
     Text(
@@ -6379,7 +6470,7 @@ private fun PermissionRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = DsText)
+            Text(label, fontSize = 14.sp, fontWeight = FontWeight.Normal, color = DsText)
             Spacer(Modifier.height(2.dp))
             Text(
                 if (granted) "выдано" else "не выдано",
@@ -6643,8 +6734,8 @@ private fun LauncherSettingsBlock() {
     }
     Column(Modifier.fillMaxWidth()) {
         Text(
-            if (isHome) "Walter выбран домашним приложением"
-            else "Walter может работать как лончер Android",
+            if (isHome) "Walter выбран главным экраном Android"
+            else "Walter может работать как главный экран Android",
             fontSize = 13.sp, color = DsText, fontFamily = Mono
         )
         Spacer(Modifier.height(8.dp))
@@ -6660,15 +6751,15 @@ private fun LauncherSettingsBlock() {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Image(
-                painterResource(R.drawable.ic_home), contentDescription = "Сделать лончером",
+                painterResource(R.drawable.ic_home), contentDescription = "Сделать главным экраном",
                 modifier = Modifier.size(20.dp), colorFilter = ColorFilter.tint(Color.White)
             )
             Spacer(Modifier.width(8.dp))
-            Text("Сделать лончером", color = Color.White, fontSize = 13.sp, fontFamily = Mono)
+            Text("Сделать главным экраном", color = Color.White, fontSize = 13.sp, fontFamily = Mono)
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "В режиме лончера пуши остаются в чате, а обычные системные уведомления скрываются. Постоянные уведомления не отключаются.",
+            "Когда Walter выбран главным экраном Android, пуши остаются в чате, а обычные системные уведомления скрываются. Постоянные уведомления не отключаются.",
             fontSize = 11.sp, color = DsHint, fontFamily = Mono, lineHeight = 16.sp
         )
     }
@@ -6680,11 +6771,16 @@ private fun SettingsScreen(
     apiKey: String,
     modelName: String,
     modelEffort: String,
+    profiles: List<ModelProfile>,
+    activeProfileId: Long,
+    onSelectProfile: (Long) -> Unit,
+    onAddProfile: () -> Unit,
+    onRemoveProfile: () -> Unit,
+    onProfileChanged: (ModelProfile) -> Unit,
     availableModels: List<String>,
     modelsLoading: Boolean,
     modelsError: String?,
     onLoadModels: (String, String) -> Unit,
-    onModelSave: (String, String, String, String) -> Unit,
     cardActions: CardActions,
     rsshubUrl: String,
     corsUrl: String,
@@ -6710,11 +6806,14 @@ private fun SettingsScreen(
     onBiometricToggle: (Boolean) -> Unit,
     onClose: () -> Unit
 ) {
-    var urlInput by remember { mutableStateOf(apiUrl) }
-    var keyInput by remember { mutableStateOf(apiKey) }
-    var modelInput by remember(modelName) { mutableStateOf(modelName) }
-    var effortInput by remember(modelEffort) { mutableStateOf(modelEffort) }
+    val activeProfile = ModelProfiles.active(profiles, activeProfileId) ?: ModelProfile(activeProfileId)
+    var profileNameInput by remember(activeProfileId) { mutableStateOf(activeProfile.name) }
+    var urlInput by remember(apiUrl, activeProfileId) { mutableStateOf(apiUrl) }
+    var keyInput by remember(apiKey, activeProfileId) { mutableStateOf(apiKey) }
+    var modelInput by remember(modelName, activeProfileId) { mutableStateOf(modelName) }
+    var effortInput by remember(modelEffort, activeProfileId) { mutableStateOf(modelEffort) }
     var modelMenu by remember { mutableStateOf(false) }
+    var profileMenu by remember { mutableStateOf(false) }
     var effortMenu by remember { mutableStateOf(false) }
     val effortOptions = listOf(
         "" to "По умолчанию",
@@ -6751,41 +6850,90 @@ private fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
         ) {
-            SectionHeader("Лончер")
-            LauncherSettingsBlock()
-            SectionHeader("Пуши в обычном режиме")
-            PushVisibilityBlock()
-            SectionHeader("Модель")
-            Text("API URL", fontSize = 13.sp, color = DsHint)
+            SettingsCard("Главный экран Android") {
+                LauncherSettingsBlock()
+            }
+            SettingsCard("Модель") {
+            Text("Профиль", fontSize = 13.sp, color = DsText)
+            Spacer(Modifier.height(4.dp))
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = activeProfile.name.ifBlank { "Профиль ${activeProfile.id}" },
+                    onValueChange = { },
+                    readOnly = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    trailingIcon = {
+                        Text("▾", color = DsIcon, modifier = Modifier.clickable { profileMenu = true }.padding(10.dp))
+                    }
+                )
+                DropdownMenu(expanded = profileMenu, onDismissRequest = { profileMenu = false }) {
+                    profiles.forEach { profile ->
+                        DropdownMenuItem(
+                            text = { Text(profile.name.ifBlank { "Профиль ${profile.id}" }) },
+                            onClick = {
+                                onSelectProfile(profile.id)
+                                profileMenu = false
+                            }
+                        )
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onAddProfile) { Text("Добавить профиль") }
+                TextButton(onClick = onRemoveProfile) { Text("Удалить профиль", color = Color(0xFFC0554C)) }
+            }
+            Text("Название профиля", fontSize = 13.sp, color = DsText)
+            Spacer(Modifier.height(4.dp))
+            OutlinedTextField(
+                value = profileNameInput,
+                onValueChange = {
+                    profileNameInput = it
+                    onProfileChanged(activeProfile.copy(name = it))
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Spacer(Modifier.height(8.dp))
+            Text("API URL", fontSize = 13.sp, color = DsText)
             Spacer(Modifier.height(4.dp))
             OutlinedTextField(
                 value = urlInput,
-                onValueChange = { urlInput = it },
+                onValueChange = {
+                    urlInput = it
+                    onProfileChanged(activeProfile.copy(url = it))
+                },
                 placeholder = { Text("https://api.deepseek.com/chat/completions") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
             Spacer(Modifier.height(8.dp))
-            Text("Ключ API", fontSize = 13.sp, color = DsHint)
+            Text("Ключ API", fontSize = 13.sp, color = DsText)
             Spacer(Modifier.height(4.dp))
             OutlinedTextField(
                 value = keyInput,
-                onValueChange = { keyInput = it },
+                onValueChange = {
+                    keyInput = it
+                    onProfileChanged(activeProfile.copy(key = it))
+                },
                 placeholder = { Text("sk-...") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth()) {
-                Text("Модель", fontSize = 13.sp, color = DsHint, modifier = Modifier.weight(1.35f))
-                Text("Усиление", fontSize = 13.sp, color = DsHint, modifier = Modifier.weight(1f))
+                Text("Модель", fontSize = 13.sp, color = DsText, modifier = Modifier.weight(1.35f))
+                Text("Усиление", fontSize = 13.sp, color = DsText, modifier = Modifier.weight(1f))
             }
             Spacer(Modifier.height(4.dp))
             Row(Modifier.fillMaxWidth()) {
                 Box(Modifier.weight(1.35f)) {
                     OutlinedTextField(
                         value = modelInput,
-                        onValueChange = { modelInput = it },
+                        onValueChange = {
+                            modelInput = it
+                            onProfileChanged(activeProfile.copy(model = it))
+                        },
                         placeholder = { Text("ID модели") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
@@ -6805,6 +6953,7 @@ private fun SettingsScreen(
                                 text = { Text(id, fontFamily = Mono, fontSize = 12.sp) },
                                 onClick = {
                                     modelInput = id
+                                    onProfileChanged(activeProfile.copy(model = id))
                                     modelMenu = false
                                 }
                             )
@@ -6833,6 +6982,7 @@ private fun SettingsScreen(
                                 text = { Text(label) },
                                 onClick = {
                                     effortInput = value
+                                    onProfileChanged(activeProfile.copy(effort = value))
                                     effortMenu = false
                                 }
                             )
@@ -6849,19 +6999,16 @@ private fun SettingsScreen(
                     Text("${availableModels.size} доступно", fontSize = 11.sp, color = DsHint)
                 }
             }
-            Text(
-                "Список запрашивается через /models. Усиление передаётся как reasoning_effort; «По умолчанию» не добавляет это поле в запрос.",
-                fontSize = 11.sp, color = DsHint
-            )
             modelsError?.let {
                 Text("Список не загружен: $it", fontSize = 11.sp, color = Color(0xFFC0554C))
             }
-            Spacer(Modifier.height(10.dp))
-            RoundIconButton(R.drawable.ic_check, "Сохранить") {
-                onModelSave(urlInput.trim(), keyInput.trim(), modelInput.trim(), effortInput)
             }
 
-            SectionHeader("Безопасность")
+            SettingsCard("Пуши в обычном режиме") {
+                PushVisibilityBlock()
+            }
+
+            SettingsCard("Безопасность") {
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -6877,13 +7024,14 @@ private fun SettingsScreen(
                 Switch(checked = biometricGate, onCheckedChange = onBiometricToggle)
             }
             Spacer(Modifier.height(8.dp))
+            }
 
-            // Оповещения настраиваются только в чате через alert_*; отдельной секции в настройках нет.
-            SectionHeader("Настройки инструментов")
-            ToolSettingsBlock(cardActions)
-            SectionHeader("Права")
+            SettingsCard("Инструменты") {
+                ToolSettingsBlock(cardActions)
+            }
+            SettingsCard("Права") {
             PermissionRow(
-                "Уведомления Walter (оповещения)",
+                "Уведомления Walter",
                 notificationsGranted,
                 onRequestNotifications,
                 "Разрешить уведомления"
@@ -6896,27 +7044,27 @@ private fun SettingsScreen(
                 explanation = "Walter использует приём SMS как основную функцию чата: входящие сообщения появляются в ленте Walter, чтобы ты мог их видеть и обрабатывать. SMS хранятся только на устройстве; содержимое может передаваться модели ИИ (DeepSeek API) только при обработке твоих запросов."
             )
             PermissionRow(
-                "Чтение SMS-истории (финансы)",
+                "Чтение SMS-истории",
                 readSmsGranted,
                 onRequestReadSms,
                 "Разрешить чтение SMS",
                 explanation = "Чтение SMS-истории используется для финансовых сводок по твоему запросу. История читается только с устройства; при обработке запросов содержимое может передаваться модели ИИ (DeepSeek API)."
             )
             PermissionRow(
-                "Доступ к уведомлениям (пуши)",
+                "Доступ к уведомлениям",
                 pushAccess,
                 onOpenPushSettings,
                 "Открыть системные настройки",
                 explanation = "Доступ к уведомлениям — основная функция Walter: пуши приложений переносятся в чат, где их можно обрабатывать. Walter читает текст и заголовки уведомлений; они хранятся на устройстве и могут передаваться модели ИИ (DeepSeek API) только при обработке твоих запросов. Включить доступ можно на системном экране «Доступ к уведомлениям»."
             )
             PermissionRow(
-                "Системный календарь (Google и др.)",
+                "Системный календарь",
                 calendarGranted,
                 onRequestCalendar,
                 "Разрешить календарь"
             )
             PermissionRow(
-                "Местоположение (для «Где я»)",
+                "Местоположение",
                 locationGranted,
                 onRequestLocation,
                 "Разрешить местоположение"
@@ -6928,11 +7076,12 @@ private fun SettingsScreen(
                 "Открыть системные настройки"
             )
             PermissionRow(
-                "Статистика запусков (обучение роутера)",
+                "Статистика запусков",
                 usageGranted,
                 onRequestUsageStats,
                 "Открыть системные настройки"
             )
+            }
 
             Spacer(Modifier.height(24.dp))
         }

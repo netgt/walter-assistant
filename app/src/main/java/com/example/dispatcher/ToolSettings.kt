@@ -34,7 +34,9 @@ object ToolSettings {
         caldavAccounts: List<CalDavAccount>,
         diskAccounts: List<DiskAccount>,
         oauthToken: String,
-        telegramChannels: String = ""
+        telegramChannels: String = "",
+        deepseekSearchUrl: String = "",
+        deepseekSearchKey: String = ""
     ): List<ToolCardView> {
         val cards = mutableListOf<ToolCardView>()
         fun card(id: String, desc: String, settings: List<ToolSetting>, addForm: List<ToolSetting> = emptyList()) {
@@ -42,9 +44,11 @@ object ToolSettings {
         }
         fun settingsFor(id: String): List<ToolSetting> = when (id) {
             "web_search" -> listOf(
-                ToolSetting("Движки", "Яндекс + DuckDuckGo (всегда оба)"),
+                ToolSetting("Движки", "Яндекс + DuckDuckGo (оба) + DeepSeek (если настроен)"),
                 ToolSetting("Ключ Яндекса", yandexKey.ifBlank { "(не задан)" }, "search.key"),
-                ToolSetting("URL поиска", yandexUrl.ifBlank { "(по умолчанию)" }, "search.url")
+                ToolSetting("URL поиска", yandexUrl.ifBlank { "(по умолчанию)" }, "search.url"),
+                ToolSetting("DeepSeek URL", deepseekSearchUrl.ifBlank { "(не задан)" }, "search.deepseek.url"),
+                ToolSetting("Ключ DeepSeek", deepseekSearchKey.ifBlank { "(не задан)" }, "search.deepseek.key")
             )
             "geocode", "reverse_geocode", "distance" -> listOf(
                 ToolSetting("Ключ геокодера", geoKey.ifBlank { "(не задан)" }, "geo.key"),
@@ -110,7 +114,7 @@ object ToolSettings {
         val out = mutableListOf<ToolSetting>()
         accounts.forEachIndexed { i, a ->
             out += ToolSetting("IMAP ${i + 1}", "${a.host}:${a.port}", "mail.$i.host")
-            out += ToolSetting("SMTP ${i + 1}", "${a.smtpHost.ifBlank { "(авто из IMAP)" }}:${a.smtpPort}", "mail.$i.smtp")
+            out += ToolSetting("SMTP ${i + 1}", "${a.smtpHost.ifBlank { a.host.replace("imap.", "smtp.") }}:${a.smtpPort}", "mail.$i.smtp")
             out += ToolSetting("Логин", a.user, "mail.$i.user")
             out += ToolSetting("Пароль приложения", a.pass, "mail.$i.pass")
         }
