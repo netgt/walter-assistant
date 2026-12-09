@@ -296,7 +296,32 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
     let yandex = group(&card, "Yandex");
     add_entry(&yandex, &mut *entries.borrow_mut(), "yandex_url", "URL", &config.yandex_url, false);
     add_entry(&yandex, &mut *entries.borrow_mut(), "yandex_key", "Ключ", &config.yandex_key, true);
-    let deepseek = group(&card, "DeepSeek");
+    let deepseek_basic = group(&card, "DeepSeek Basic");
+    add_entry(
+        &deepseek_basic,
+        &mut *entries.borrow_mut(),
+        "deepseek_basic_url",
+        "URL",
+        &config.deepseek_basic_url,
+        false,
+    );
+    add_entry(
+        &deepseek_basic,
+        &mut *entries.borrow_mut(),
+        "deepseek_basic_key",
+        "Ключ",
+        &config.deepseek_basic_key,
+        true,
+    );
+    add_entry(
+        &deepseek_basic,
+        &mut *entries.borrow_mut(),
+        "deepseek_basic_count",
+        "Количество результатов на запрос",
+        &config.deepseek_basic_count.to_string(),
+        false,
+    );
+    let deepseek = group(&card, "DeepSeek Advanced");
     add_entry(
         &deepseek,
         &mut *entries.borrow_mut(),
@@ -312,6 +337,14 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
         "Ключ",
         &config.deepseek_search_key,
         true,
+    );
+    add_entry(
+        &deepseek,
+        &mut *entries.borrow_mut(),
+        "deepseek_search_model",
+        "Модель",
+        &config.deepseek_search_model,
+        false,
     );
     add_entry(
         &deepseek,
@@ -420,14 +453,22 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
         next.api_key = text(&form, "api_key");
         next.yandex_key = text(&form, "yandex_key");
         next.yandex_url = text(&form, "yandex_url");
+        next.deepseek_basic_url = text(&form, "deepseek_basic_url");
+        next.deepseek_basic_key = text(&form, "deepseek_basic_key");
         next.deepseek_search_url = text(&form, "deepseek_search_url");
         next.deepseek_search_key = text(&form, "deepseek_search_key");
-        // deepseek_search_model не редактируется здесь: модель поиска берётся у модели.
+        next.deepseek_search_model = text(&form, "deepseek_search_model");
         next.browser_executable = text(&form, "browser_executable");
         next.terminal_command = text(&form, "terminal_command");
         next.default_text_editor = text(&form, "default_text_editor");
 
         if let Err(message) = (|| -> Result<(), String> {
+            next.deepseek_basic_count = text(&form, "deepseek_basic_count")
+                .parse::<u32>()
+                .map_err(|_| "Количество результатов DeepSeek Basic должно быть целым числом.".to_string())?;
+            if next.deepseek_basic_count == 0 {
+                return Err("Количество результатов DeepSeek Basic должно быть больше нуля.".to_string());
+            }
             next.deepseek_search_max_uses = text(&form, "deepseek_search_max_uses")
                 .parse::<u32>()
                 .map_err(|_| "Число поисков DeepSeek должно быть целым числом.".to_string())?;

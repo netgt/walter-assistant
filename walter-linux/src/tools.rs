@@ -25,7 +25,7 @@ pub const TOOLS_HELP: &str = r#"Доступные инструменты (де�
 - file_write: полная перезапись файла; путь — в "path", весь новый текст — в "new".
 - file_list: список файлов папки; путь папки — в "query" (пусто — домашняя папка).
 - browser_open: открыть страницу в правой панели Walter (встроенный браузер); URL — в "query".
-- web_search: веб-поиск; запрос — в "query"; выполняет сразу все доступные источники (Yandex API → DeepSeek Search API → DuckDuckGo lite), объединяет и дедуплицирует по URL, помечая источник; при недоступности всех — Википедия.
+- web_search: веб-поиск; запрос — в "query"; выполняет все сконфигурированные провайдеры (Yandex API → DeepSeek Basic → DeepSeek Advanced), объединяет и дедуплицирует по URL, помечая источники; при недоступности всех — Википедия.
 - fetch_url: содержимое HTTP(S)-страницы; URL — в "query"; до 200000 символов.
 - memory: показать факты памяти.
 - conversation_save: сохранить текущую беседу и весь контекст; query — имя беседы. Когда пользователь просит «запомни/сохрани беседу как …» — вызывай.
@@ -845,21 +845,26 @@ fn web_search(query: &str) -> Result<String, String> {
         unavailable.push("Yandex (нет yandex_key)".to_string());
     }
 
-    // 2. DeepSeek Search API — отдельный deepseek_search_key, иначе общий api_key (совместимость).
+    // 2. DeepSeek Basic — прямой Search API без model turn.
+    let basic_key = deepseek_basic_key(&config);
+    if !basic_key.is_empty() {
+        match deepseek_search_basic(query, &config) {
+            Ok(r) => results.extend(r),
+            Err(e) => unavailable.push(format!("DeepSeek Basic ({e})")),
+        }
+    } else {
+        unavailable.push("DeepSeek Basic (нет ключа)".to_string());
+    }
+
+    // 3. DeepSeek Advanced — Anthropic native web_search через model turn.
     let ds_key = deepseek_search_key(&config);
     if !ds_key.is_empty() {
         match deepseek_search(query, &config) {
             Ok(r) => results.extend(r),
-            Err(e) => unavailable.push(format!("DeepSeek Search ({e})")),
+            Err(e) => unavailable.push(format!("DeepSeek Advanced ({e})")),
         }
     } else {
-        unavailable.push("DeepSeek Search (нет ключа: deepseek_search_key и api_key пусты)".to_string());
-    }
-
-    // 3. DuckDuckGo lite/html → Instant Answer API (anti-bot HTML challenge fallback).
-    match duckduckgo_search(query) {
-        Ok(r) => results.extend(r),
-        Err(e) => unavailable.push(format!("DuckDuckGo ({e})")),
+        unavailable.push("DeepSeek Advanced (нет ключа)".to_string());
     }
 
     let merged = dedup_by_url(results);
@@ -1167,6 +1172,55 @@ fn resolve_link(link: &str) -> String {
     link.to_string()
 }
 
+fn deepseek_basic_key(config: &crate::config::Config) -> String {
+    if !config.deepseek_basic_key.is_empty() {
+        config.deepseek_basic_key.clone()
+    } else {
+        deepseek_search_key(config)
+    }
+}
+
+fn deepseek_basic_endpoint(base: &str) -> String {
+    let base = base.trim_end_matches('/');
+    if base.ends_with("/search") {
+        base.to_string()
+    } else {
+        format!("{base}/search")
+    }
+}
+
+/// DeepSeek Basic: прямой Search API `/v1/tools/search` без model turn.
+fn deepseek_search_basic(query: &str, config: &crate::config::Config) -> Result<Vec<SearchResult>, String> {
+    let body = serde_json::json!({
+        "query": query,
+        "count": config.deepseek_basic_count.max(1),
+        "need_content": false
+    });
+    let key = deepseek_basic_key(config);
+    let raw = http_get_blocking_post(&deepseek_basic_endpoint(&config.deepseek_basic_url), &key, &body)?;
+    let root: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("DeepSeek Basic: {e}"))?;
+    let items = root.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut results = Vec::new();
+    for item in items {
+        let url = item["url"].as_str().unwrap_or("");
+        if url.is_empty() {
+            continue;
+        }
+        let title = item["title"].as_str().unwrap_or("");
+        let snippet = item["snippet"].as_str().or(item["summary"].as_str()).unwrap_or("");
+        results.push(SearchResult {
+            url: url.to_string(),
+            title: title.to_string(),
+            snippet: snippet.to_string(),
+            source: "DeepSeek Basic".to_string(),
+        });
+    }
+    if results.is_empty() {
+        return Err("нет результатов Search API".to_string());
+    }
+    Ok(results)
+}
+
 /// Ключ для DeepSeek Search: отдельный `deepseek_search_key`, если задан,
 /// иначе общий `api_key` (совместимость со старыми конфигами). Сам ключ никогда не печатается.
 fn deepseek_search_key(config: &crate::config::Config) -> String {
@@ -1236,7 +1290,7 @@ fn deepseek_search(query: &str, config: &crate::config::Config) -> Result<Vec<Se
                 url: url.to_string(),
                 title: title.to_string(),
                 snippet,
-                source: "DeepSeek Search".to_string(),
+                source: "DeepSeek Advanced".to_string(),
             });
         }
     }
@@ -1260,6 +1314,7 @@ fn http_get_blocking_post(url: &str, key: &str, body: &serde_json::Value) -> Res
         let resp = client
             .post(url)
             .header("x-api-key", key)
+            .header("authorization", format!("Bearer {key}"))
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
             .json(body)
@@ -1609,17 +1664,27 @@ mod tests {
     }
 
     #[test]
-    fn ddg_instant_value_extracts_abstract_and_results() {
-        let root = serde_json::json!({
-            "Heading":"Fixture",
-            "AbstractText":"Abstract snippet",
-            "AbstractURL":"https://example.com",
-            "Results":[{"Text":"Other result","FirstURL":"https://example.org"}],
-            "RelatedTopics":[]
-        });
-        let results = parse_ddg_instant_value(&root);
-        assert_eq!(results.len(), 2);
-        assert_eq!(results[0].snippet, "Abstract snippet");
-        assert_eq!(results[1].url, "https://example.org");
+    fn deepseek_basic_response_uses_direct_results_schema() {
+        let root = serde_json::json!({"results":[{
+            "url":"https://example.com",
+            "title":"Fixture",
+            "snippet":"Snippet",
+            "summary":"Summary",
+            "date":null
+        }]});
+        let items = root.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["url"], "https://example.com");
+        assert_eq!(deepseek_basic_endpoint("https://api.deepseek.com/v1/tools"), "https://api.deepseek.com/v1/tools/search");
+        assert_eq!(deepseek_basic_endpoint("https://api.deepseek.com/v1/tools/search"), "https://api.deepseek.com/v1/tools/search");
+    }
+
+    #[test]
+    fn deepseek_basic_key_falls_back_to_advanced_key() {
+        let mut config = crate::config::Config::default();
+        config.deepseek_search_key = "advanced-placeholder".to_string();
+        assert_eq!(deepseek_basic_key(&config), "advanced-placeholder");
+        config.deepseek_basic_key = "basic-placeholder".to_string();
+        assert_eq!(deepseek_basic_key(&config), "basic-placeholder");
     }
 }
