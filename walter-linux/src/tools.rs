@@ -25,7 +25,7 @@ pub const TOOLS_HELP: &str = r#"Доступные инструменты (де�
 - file_write: полная перезапись файла; путь — в "path", весь новый текст — в "new".
 - file_list: список файлов папки; путь папки — в "query" (пусто — домашняя папка).
 - browser_open: открыть страницу в правой панели Walter (встроенный браузер); URL — в "query".
-- web_search: веб-поиск; запрос — в "query"; выполняет все сконфигурированные провайдеры (Yandex API → DeepSeek Basic → DeepSeek Advanced), объединяет и дедуплицирует по URL, помечая источники; при недоступности всех — Википедия.
+- web_search: веб-поиск; запрос — в "query"; выполняет все сконфигурированные провайдеры (Yandex API → DeepSeek Basic → DeepSeek Advanced), объединяет и дедуплицирует по URL, помечая источники; при недоступности всех — Википедия. В отчёте называй только источники, фактически присутствующие в ДАННЫХ текущего вызова; не добавляй провайдеры из старой истории.
 - fetch_url: содержимое HTTP(S)-страницы; URL — в "query"; до 200000 символов.
 - memory: показать факты памяти.
 - conversation_save: сохранить текущую беседу и весь контекст; query — имя беседы. Когда пользователь просит «запомни/сохрани беседу как …» — вызывай.
@@ -815,6 +815,15 @@ fn format_entry(r: &SearchResult) -> String {
 /// Итоговый отчёт: единый массив результатов с пометкой источника и секция недоступных.
 fn format_search_report(query: &str, results: &[SearchResult], unavailable: &[String]) -> String {
     let mut out = format!("ПОИСК «{query}» — объединённые результаты из всех доступных источников:\n");
+    let mut providers: Vec<String> = Vec::new();
+    for result in results {
+        for source in result.source.split(", ") {
+            if !providers.iter().any(|item| item == source) {
+                providers.push(source.to_string());
+            }
+        }
+    }
+    out.push_str(&format!("Фактические провайдеры текущего вызова: {}\n", providers.join(", ")));
     for r in results {
         out.push_str(&format_entry(r));
         out.push_str("\n\n");

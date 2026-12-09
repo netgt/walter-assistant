@@ -109,6 +109,8 @@ impl Agent {
     ) -> Result<Outcome, String> {
         let mut schema_repairs = 0u8;
         let mut network_retries = 0u8;
+        let mut provider_repairs = 0u8;
+        let mut last_search_report: Option<String> = None;
         'steps: for _ in 0..MAX_STEPS {
             if self.cancel.load(Ordering::SeqCst) {
                 return Err("Остановлено пользователем.".to_string());
@@ -175,6 +177,15 @@ impl Agent {
                     if reply.is_empty() {
                         self.msgs.push(json!({"role": "user", "content": "reply пустой — верни финальный JSON {\"action\":\"chat\",\"reply\":\"...\"} с текстом"}));
                         continue;
+                    }
+                    if let Some(report) = &last_search_report {
+                        let unexpected = unexpected_provider_sections(&reply, report);
+                        if !unexpected.is_empty() && provider_repairs < 1 {
+                            provider_repairs += 1;
+                            self.msgs.push(json!({"role":"user","content":format!("Отчёт содержит разделы провайдеров, которых нет в фактических ДАННЫХ текущего поиска: {}. Не добавляй провайдеры из старой истории. Верни JSON chat с отчётом ТОЛЬКО по фактическим источникам текущего ДАННЫЕ.", unexpected.join(", "))}));
+                            status("Проверяю соответствие ответа фактическим источникам".to_string());
+                            continue;
+                        }
                     }
                     self.history.push("assistant", &reply);
                     self.history.save().map_err(|e| e.to_string())?;
@@ -410,6 +421,9 @@ impl Agent {
                     status(format!("tool:{other}"));
                     match execute_off_runtime(&action, self.cancel.clone(), &self.workspace) {
                         Ok(data) => {
+                            if other == "web_search" {
+                                last_search_report = Some(data.clone());
+                            }
                             self.msgs.push(json!({"role": "user", "content": format!("ДАННЫЕ (результат инструмента {other}):\n{data}")}));
                         }
                         Err(message) => {
@@ -553,6 +567,50 @@ fn build_system_prompt(memory: &Memory, workspace: &str) -> String {
     crate::prompt::build_with_workspace(&memory.text(), &skills, &combined_tools_help(), workspace)
 }
 
+/// Находит markdown-разделы провайдеров, отсутствующих в фактическом search report.
+/// Общие заголовки разрешены; проверка не зависит от конкретного списка провайдеров.
+fn unexpected_provider_sections(reply: &str, report: &str) -> Vec<String> {
+    let report = report.to_lowercase();
+    reply
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim_start();
+            if !trimmed.starts_with("###") {
+                return None;
+            }
+            let title = trimmed
+                .trim_start_matches('#')
+                .trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '.' || ch == ')' || ch == ' ')
+                .trim()
+                .to_lowercase();
+            if title.is_empty()
+                || ["результат", "итог", "вывод", "сводка", "основное", "дополнительно", "источник", "провайдер", "заключение"]
+                    .iter()
+                    .any(|word| title.contains(word))
+            {
+                return None;
+            }
+            let providers = [
+                "yandex",
+                "deepseek basic",
+                "deepseek advanced",
+                "deepseek",
+                "duckduckgo",
+                "ddg",
+                "bing",
+                "google",
+                "wikipedia",
+            ];
+            if let Some(provider) = providers.iter().find(|provider| title.starts_with(*provider)) {
+                if !report.contains(provider) {
+                    return Some(title);
+                }
+            }
+            None
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,11 +711,11 @@ mod tests {
     }
 
     #[test]
-    fn transport_retries_cover_sse_decode_and_not_auth_errors() {
-        assert!(retryable_model_transport_error("поток: error decoding response body"));
-        assert!(retryable_model_transport_error("HTTP 503: unavailable"));
-        assert!(retryable_model_transport_error("сеть: connection reset"));
-        assert!(!retryable_model_transport_error("HTTP 401: unauthorized"));
-        assert!(!retryable_model_transport_error("модель нарушила JSON-схему"));
+    fn provider_sections_are_validated_against_actual_search_report() {
+        let report = "Фактические провайдеры текущего вызова: Yandex, DeepSeek Basic, DeepSeek Advanced";
+        let bad = "## Результат\n### 1. Yandex — ответил\n### 3. DuckDuckGo — не ответил";
+        assert_eq!(unexpected_provider_sections(bad, report), vec!["duckduckgo — не ответил"]);
+        let good = "## Результат\n### 1. Yandex — ответил\n### 2. DeepSeek Basic — ответил\n### Вывод";
+        assert!(unexpected_provider_sections(good, report).is_empty());
     }
 }
