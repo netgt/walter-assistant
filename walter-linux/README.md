@@ -4,6 +4,14 @@
 
 ## Статус
 
+v0.29.2:
+
+- network-manipulation: подтверждена остановка после двух schema repairs из-за XML `<tool_calls><invoke name=...>` вместо JSON;
+- `parse_action` безопасно разбирает XML invoke/parameter, multiline query и HTML entities до обычного CORE_ACTIONS flow;
+- выполнение по-прежнему проходит стандартную проверку инструментов, произвольные XML-действия не добавляются;
+- regression tests XML shell_run/chat, multiline code и `<`/`&lt;`/`&amp;`;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.29.1:
 
 - search report включает `Фактические провайдеры текущего вызова` из реальных source labels;
