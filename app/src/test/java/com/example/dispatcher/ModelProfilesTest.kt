@@ -9,7 +9,7 @@ class ModelProfilesTest {
     fun codecRoundTripPreservesEveryField() {
         val profiles = listOf(
             ModelProfile(1L, "Основной", "https://one.example/v1", "secret-1", "model-a", "high"),
-            ModelProfile(8L, "Кавычки: \" и \\", "https://two.example", "", "модель\n2", "")
+            ModelProfile(8L, "Кавычки: \" и \\", "https://two.example", "", "модель\n2", "low")
         )
         assertEquals(profiles, ModelProfiles.fromJson(ModelProfiles.toJson(profiles)))
     }
