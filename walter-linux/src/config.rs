@@ -70,6 +70,11 @@ pub struct Config {
     // --- Поиск ---
     pub yandex_key: String,
     pub yandex_url: String,
+    /// Прямой DeepSeek Search API без model turn.
+    pub deepseek_basic_url: String,
+    pub deepseek_basic_key: String,
+    pub deepseek_basic_count: u32,
+    /// Anthropic native web_search_20250305 через model turn.
     pub deepseek_search_url: String,
     pub deepseek_search_key: String,
     pub deepseek_search_model: String,
@@ -114,6 +119,9 @@ impl Default for Config {
             reasoning_effort: String::new(),
             yandex_key: String::new(),
             yandex_url: "https://searchapi.api.cloud.yandex.net/v2/web/search".to_string(),
+            deepseek_basic_url: "https://api.deepseek.com/v1/tools".to_string(),
+            deepseek_basic_key: String::new(),
+            deepseek_basic_count: 10,
             deepseek_search_url: "https://api.deepseek.com/anthropic/v1".to_string(),
             deepseek_search_key: String::new(),
             deepseek_search_model: "deepseek-v4-flash".to_string(),

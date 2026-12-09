@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.29.0 — DeepSeek Basic + Advanced, без DDG:
+
+- DeepSeek Basic: прямой `/v1/tools/search` с отдельными URL/key/count и результатами `results[]`;
+- DeepSeek Advanced: существующий Anthropic `/anthropic/v1/messages`, отдельные URL/key/model/max_uses;
+- настройки разделены на DeepSeek Basic и DeepSeek Advanced, старый config совместим;
+- каждый настроенный провайдер вызывается всегда, ошибка одного не отменяет остальные; источники объединяются при дедупликации;
+- DDG удалён: lite/html anti-bot без result links, Instant Answer для «чёрных дыр» вернул 0;
+- live: Yandex=true, DeepSeek Basic=true, 29 ссылок, DDG=false; regression tests; Privacy audit и Release core/tools/cli/SHA256.
+
 v0.28.3 — исправлен поиск по всем трём источникам:
 
 - Yandex v1 мигрирован на Cloud Search API v2: POST + Api-Key + Base64 XML rawData и `passage` snippets;
