@@ -676,11 +676,12 @@ fn combo_text(combo: &ComboBoxText) -> String {
     combo.active_text().map(|t| t.to_string()).unwrap_or_default().trim().to_string()
 }
 
+const EFFORT_VALUES: &[&str] = &["", "low", "medium", "high", "xhigh", "max"];
+
 fn build_effort_combo(current: &str) -> ComboBoxText {
     let combo = ComboBoxText::new();
-    let values = ["", "low", "medium", "high", "max"];
     let mut selected = 0u32;
-    for (index, value) in values.iter().enumerate() {
+    for (index, value) in EFFORT_VALUES.iter().enumerate() {
         combo.append_text(if value.is_empty() { "По умолчанию" } else { value });
         if *value == current.trim() {
             selected = index as u32;
@@ -691,13 +692,7 @@ fn build_effort_combo(current: &str) -> ComboBoxText {
 }
 
 fn effort_value(combo: &ComboBoxText) -> String {
-    match combo.active().unwrap_or(0) {
-        1 => "low".to_string(),
-        2 => "medium".to_string(),
-        3 => "high".to_string(),
-        4 => "max".to_string(),
-        _ => String::new(),
-    }
+    EFFORT_VALUES.get(combo.active().unwrap_or(0) as usize).unwrap_or(&"").to_string()
 }
 
 fn add_association_row(
@@ -758,4 +753,16 @@ fn collect_associations(form: &Form) -> Result<Vec<FileAssociation>, String> {
 
 fn text(form: &Form, key: &str) -> String {
     form.entries[key].text().trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EFFORT_VALUES;
+
+    #[test]
+    fn xhigh_is_between_high_and_max() {
+        assert_eq!(EFFORT_VALUES, &["", "low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(EFFORT_VALUES[4], "xhigh");
+        assert_eq!(EFFORT_VALUES[5], "max");
+    }
 }
