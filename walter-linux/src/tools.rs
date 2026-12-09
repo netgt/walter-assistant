@@ -856,20 +856,9 @@ fn web_search(query: &str) -> Result<String, String> {
         unavailable.push("DeepSeek Search (нет ключа: deepseek_search_key и api_key пусты)".to_string());
     }
 
-    // 3. DuckDuckGo lite — публичный HTML-поиск, всегда пробуем.
-    let ddg_url = format!(
-        "https://lite.duckduckgo.com/lite/?q={}",
-        urlencoding::encode(query)
-    );
-    match http_get_blocking(&ddg_url) {
-        Ok(html) => {
-            let r = parse_ddg_lite(&html);
-            if r.is_empty() {
-                unavailable.push("DuckDuckGo (нет результатов)".to_string());
-            } else {
-                results.extend(r);
-            }
-        }
+    // 3. DuckDuckGo lite/html → Instant Answer API (anti-bot HTML challenge fallback).
+    match duckduckgo_search(query) {
+        Ok(r) => results.extend(r),
         Err(e) => unavailable.push(format!("DuckDuckGo ({e})")),
     }
 
@@ -926,8 +915,11 @@ fn wikipedia_search(query: &str) -> Vec<String> {
         .collect()
 }
 
-/// Yandex Search API v1 (XML) или v2 (JSON) — по формату ответа.
+/// Yandex Search API v1 (legacy custom XML) или Cloud v2 — по endpoint.
 fn yandex_search(query: &str, key: &str, base: &str) -> Result<Vec<SearchResult>, String> {
+    if base.contains("searchapi.api.cloud.yandex.net") || base.contains("yandex.ru/search/xml") {
+        return yandex_search_v2(query, key);
+    }
     let url = format!(
         "{base}{}apikey={key}&query={}",
         if base.contains('?') { "&" } else { "?" },
@@ -945,6 +937,32 @@ fn yandex_search(query: &str, key: &str, base: &str) -> Result<Vec<SearchResult>
     Ok(results)
 }
 
+/// Yandex Cloud Search API v2: POST + Api-Key, Base64 XML в rawData.
+fn yandex_search_v2(query: &str, key: &str) -> Result<Vec<SearchResult>, String> {
+    let body = serde_json::json!({
+        "query": {
+            "searchType": "SEARCH_TYPE_RU",
+            "queryText": query,
+            "familyMode": "FAMILY_MODE_MODERATE",
+            "page": "0"
+        },
+        "responseFormat": "FORMAT_XML"
+    });
+    let raw = http_post_api_key("https://searchapi.api.cloud.yandex.net/v2/web/search", key, &body)?;
+    let root: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("Yandex v2: {e}"))?;
+    let encoded = root.get("rawData").and_then(|v| v.as_str()).ok_or("Yandex v2: нет rawData")?;
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|e| format!("Yandex v2 rawData: {e}"))?;
+    let xml = String::from_utf8(bytes).map_err(|e| format!("Yandex v2 XML: {e}"))?;
+    let results = parse_yandex_xml(&xml);
+    if results.is_empty() {
+        return Err("пустой ответ Yandex v2".to_string());
+    }
+    Ok(results)
+}
+
 fn parse_yandex_xml(raw: &str) -> Vec<SearchResult> {
     let mut reader = quick_xml::Reader::from_str(raw);
     let mut results = Vec::new();
@@ -957,7 +975,7 @@ fn parse_yandex_xml(raw: &str) -> Vec<SearchResult> {
         match reader.read_event() {
             Ok(quick_xml::events::Event::Start(e)) => match e.local_name().as_ref() {
                 b"doc" => in_doc = true,
-                b"url" | b"title" | b"headline" => {
+                b"url" | b"title" | b"headline" | b"passage" => {
                     field = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
                 }
                 _ => {}
@@ -987,7 +1005,7 @@ fn parse_yandex_xml(raw: &str) -> Vec<SearchResult> {
                 match field.as_str() {
                     "url" => url.push_str(&text),
                     "title" => title.push_str(&text),
-                    "headline" => headline.push_str(&text),
+                    "headline" | "passage" => headline.push_str(&text),
                     _ => {}
                 }
             }
@@ -1042,6 +1060,65 @@ fn parse_ddg_lite(html: &str) -> Vec<SearchResult> {
             }
         })
         .collect()
+}
+
+fn duckduckgo_search(query: &str) -> Result<Vec<SearchResult>, String> {
+    for base in ["https://lite.duckduckgo.com/lite/?q=", "https://html.duckduckgo.com/html/?q="] {
+        let url = format!("{base}{}", urlencoding::encode(query));
+        if let Ok(html) = http_get_blocking(&url) {
+            let results = parse_ddg_lite(&html);
+            if !results.is_empty() {
+                return Ok(results);
+            }
+        }
+    }
+    ddg_instant_answer(query)
+}
+
+/// DDG Instant Answer API: используется, когда lite/html отдают anti-bot challenge.
+fn ddg_instant_answer(query: &str) -> Result<Vec<SearchResult>, String> {
+    let url = format!(
+        "https://api.duckduckgo.com/?q={}&format=json&no_html=1&skip_disambig=1",
+        urlencoding::encode(query)
+    );
+    let raw = http_get_blocking(&url)?;
+    let root: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("DDG Instant Answer: {e}"))?;
+    let results = parse_ddg_instant_value(&root);
+    if results.is_empty() {
+        return Err("нет результатов lite/html и Instant Answer".to_string());
+    }
+    Ok(results)
+}
+
+fn parse_ddg_instant_value(root: &serde_json::Value) -> Vec<SearchResult> {
+    let mut results = Vec::new();
+    let mut push = |title: String, url: String, snippet: String| {
+        if !url.is_empty() && !results.iter().any(|result: &SearchResult| result.url == url) && results.len() < 10 {
+            results.push(SearchResult { title, url, snippet, source: "DuckDuckGo Instant Answer".to_string() });
+        }
+    };
+    if let Some(text) = root.get("AbstractText").and_then(|v| v.as_str()).filter(|text| !text.is_empty()) {
+        push(
+            root.get("Heading").and_then(|v| v.as_str()).unwrap_or("DuckDuckGo").to_string(),
+            root.get("AbstractURL").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            text.to_string(),
+        );
+    }
+    for item in root.get("Results").and_then(|v| v.as_array()).into_iter().flatten() {
+        push(
+            item.get("Text").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            item.get("FirstURL").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            item.get("Text").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        );
+    }
+    for item in root.get("RelatedTopics").and_then(|v| v.as_array()).into_iter().flatten() {
+        push(
+            item.get("Text").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            item.get("FirstURL").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            item.get("Text").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        );
+    }
+    results
 }
 
 #[allow(dead_code)] // Bing больше не в цепочке web_search; парсер сохранён на случай отдельного использования.
@@ -1100,10 +1177,19 @@ fn deepseek_search_key(config: &crate::config::Config) -> String {
     }
 }
 
+fn deepseek_messages_endpoint(base: &str) -> String {
+    let base = base.trim_end_matches('/');
+    if base.ends_with("/messages") {
+        base.to_string()
+    } else {
+        format!("{base}/messages")
+    }
+}
+
 /// DeepSeek Search API: Anthropic-совместимый вызов с нативным инструментом web_search_20250305.
 /// Формат взят из DSH (dsh-web-search-deepseek): {base}/messages, x-api-key, anthropic-version.
 fn deepseek_search(query: &str, config: &crate::config::Config) -> Result<Vec<SearchResult>, String> {
-    let endpoint = format!("{}/messages", config.deepseek_search_url.trim_end_matches('/'));
+    let endpoint = deepseek_messages_endpoint(&config.deepseek_search_url);
     let body = serde_json::json!({
         "model": config.deepseek_search_model,
         "max_tokens": 4096,
@@ -1184,6 +1270,34 @@ fn http_get_blocking_post(url: &str, key: &str, body: &serde_json::Value) -> Res
         let text = resp.text().await.map_err(|e| e.to_string())?;
         if !status.is_success() {
             return Err(format!("HTTP {status}: {}", text.chars().take(300).collect::<String>()));
+        }
+        Ok(text)
+    })
+}
+
+fn http_post_api_key(url: &str, key: &str, body: &serde_json::Value) -> Result<String, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(45))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let resp = client
+            .post(url)
+            .header("Authorization", format!("Api-Key {key}"))
+            .header("content-type", "application/json")
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| format!("сеть: {e:?}"))?;
+        let status = resp.status();
+        let text = resp.text().await.map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(format!("HTTP {status}"));
         }
         Ok(text)
     })
@@ -1477,5 +1591,35 @@ mod tests {
         assert!(out.contains("one.txt"), "unexpected: {out}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deepseek_messages_endpoint_does_not_duplicate_messages() {
+        assert_eq!(deepseek_messages_endpoint("https://api.deepseek.com/anthropic/v1"), "https://api.deepseek.com/anthropic/v1/messages");
+        assert_eq!(deepseek_messages_endpoint("https://api.deepseek.com/anthropic/v1/messages"), "https://api.deepseek.com/anthropic/v1/messages");
+    }
+
+    #[test]
+    fn yandex_v2_xml_uses_passages_as_snippets() {
+        let xml = r#"<yandexsearch><results><group><doc><url>https://example.com</url><title><hlword>Rust</hlword> language</title><passages><passage>Example snippet</passage></passages></doc></group></results></yandexsearch>"#;
+        let results = parse_yandex_xml(xml);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "Rust language");
+        assert_eq!(results[0].snippet, "Example snippet");
+    }
+
+    #[test]
+    fn ddg_instant_value_extracts_abstract_and_results() {
+        let root = serde_json::json!({
+            "Heading":"Fixture",
+            "AbstractText":"Abstract snippet",
+            "AbstractURL":"https://example.com",
+            "Results":[{"Text":"Other result","FirstURL":"https://example.org"}],
+            "RelatedTopics":[]
+        });
+        let results = parse_ddg_instant_value(&root);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].snippet, "Abstract snippet");
+        assert_eq!(results[1].url, "https://example.org");
     }
 }
