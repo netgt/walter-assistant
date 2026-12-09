@@ -69,7 +69,7 @@ Walter — русскоязычный агент-оркестратор, кот�
 
 | Вариант | Технологии | Текущий релиз |
 |---|---|---|
-| Android | Kotlin, Jetpack Compose, WorkManager, Room | [v1.68.2](https://github.com/netgt/walter-assistant/releases/tag/v1.68.2) |
+| Android | Kotlin, Jetpack Compose, WorkManager, Room | [v1.68.3](https://github.com/netgt/walter-assistant/releases/tag/v1.68.3) |
 | Linux | Rust, GTK4, WebKitGTK, Unix socket | [v0.27.2](https://github.com/netgt/walter-assistant/releases/tag/v0.27.2) |
 
 ## Приватность и безопасность
