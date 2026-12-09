@@ -37,6 +37,9 @@ pub struct ApiProfile {
     pub base_url: String,
     pub api_key: String,
     pub model_name: String,
+    /// Кеш моделей, загруженный именно для этого профиля через `/models`.
+    #[serde(default)]
+    pub available_models: Vec<String>,
 }
 
 impl Default for ApiProfile {
@@ -47,6 +50,7 @@ impl Default for ApiProfile {
             base_url: "https://api.deepseek.com/chat/completions".to_string(),
             api_key: String::new(),
             model_name: "deepseek-chat".to_string(),
+            available_models: Vec::new(),
         }
     }
 }
@@ -165,6 +169,7 @@ impl Config {
                 base_url: self.base_url.clone(),
                 api_key: self.api_key.clone(),
                 model_name: self.model_name.clone(),
+                available_models: Vec::new(),
             }]
         } else {
             self.api_profiles.clone()
@@ -314,6 +319,7 @@ mod tests {
             base_url: "https://example.org/v1".to_string(),
             api_key: "other-placeholder".to_string(),
             model_name: "other-model".to_string(),
+            available_models: vec!["fixture-alpha".to_string(), "fixture-beta".to_string()],
         };
         config.api_profiles.push(second);
         config.active_profile = "second".to_string();
@@ -321,6 +327,7 @@ mod tests {
         assert_eq!(config.base_url, "https://example.org/v1");
         assert_eq!(config.api_key, "other-placeholder");
         assert_eq!(config.model_name, "other-model");
+        assert_eq!(config.api_profiles[1].available_models, vec!["fixture-alpha", "fixture-beta"]);
     }
 
     #[test]

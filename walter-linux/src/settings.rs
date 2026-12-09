@@ -249,6 +249,7 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
         let save_status = save_status.clone();
         move |button| {
             let profile = current_profile_form(&profiles, &active_profile, &entries.borrow(), &model);
+            let profile_id = profile.id.clone();
             button.set_sensitive(false);
             button.set_label("Загрузка…");
             save_status.set_text("Загружаю модели…");
@@ -259,11 +260,15 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
             let button = button.clone();
             let model = model.clone();
             let save_status = save_status.clone();
+            let profiles_result = profiles.clone();
             glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
                 match receiver.try_recv() {
                     Ok(Ok(models)) => {
                         let current = combo_text(&model);
                         set_model_choices(&model, &current, &models);
+                        if let Some(profile) = profiles_result.borrow_mut().iter_mut().find(|profile| profile.id == profile_id) {
+                            profile.available_models = models.clone();
+                        }
                         save_status.remove_css_class("error");
                         save_status.add_css_class("success");
                         save_status.set_text(&format!("Загружено моделей: {}. Нажмите «Сохранить».", models.len()));
@@ -485,6 +490,7 @@ fn current_profile_form(
             base_url: entries["base_url"].text().trim().to_string(),
             api_key: entries["api_key"].text().trim().to_string(),
             model_name: combo_text(model),
+            available_models: Vec::new(),
         })
 }
 
@@ -507,7 +513,7 @@ fn load_profile_form(profile: &ApiProfile, entries: &HashMap<&'static str, Entry
     entries["profile_name"].set_text(&profile.name);
     entries["base_url"].set_text(&profile.base_url);
     entries["api_key"].set_text(&profile.api_key);
-    set_model_choices(model, &profile.model_name, &[]);
+    set_model_choices(model, &profile.model_name, &profile.available_models);
 }
 
 fn rebuild_profile_selector(selector: &ComboBoxText, profiles: &[ApiProfile], active: &str) {
