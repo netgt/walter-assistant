@@ -2,11 +2,11 @@
 // но он требуется контрактом формы — поэтому глушим предупреждение для модуля.
 #![allow(deprecated)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::config::{Config, FileAssociation};
+use crate::config::{models_endpoint, ApiProfile, Config, FileAssociation};
 use gtk4 as gtk;
 use gtk::prelude::*;
 use gtk::{
@@ -14,11 +14,18 @@ use gtk::{
     Overlay, ScrolledWindow, WindowHandle,
 };
 
+struct ProfileForm {
+    profiles: Rc<RefCell<Vec<ApiProfile>>>,
+    active: Rc<RefCell<String>>,
+    updating: Rc<Cell<bool>>,
+}
+
 struct Form {
     entries: HashMap<&'static str, Entry>,
     model: ComboBoxText,
     reasoning_effort: ComboBoxText,
     associations: Rc<RefCell<Vec<Rc<AssociationRow>>>>,
+    profiles: ProfileForm,
 }
 
 /// Одна строка ассоциации «расширение → команда».
@@ -117,16 +124,42 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
     content.set_margin_end(12);
 
     let mut entries = HashMap::new();
+    let save_status = Label::new(None);
+    save_status.set_xalign(0.0);
+    save_status.set_margin_start(16);
+    save_status.set_margin_end(16);
+    save_status.set_margin_bottom(10);
+    save_status.set_wrap(true);
 
-    // --- Модель ---
-    let card = section(&content, "Модель");
-    add_entry(&card, &mut entries, "base_url", "API URL", &config.base_url, false);
-    add_entry(&card, &mut entries, "api_key", "Ключ", &config.api_key, true);
+    // --- Профили API и модель ---
+    let (profiles, active_profile) = config.normalized_profiles();
+    let profiles = Rc::new(RefCell::new(profiles));
+    let active_profile = Rc::new(RefCell::new(active_profile));
+    let updating = Rc::new(Cell::new(false));
+    let card = section(&content, "Профиль API");
+    let selector = ComboBoxText::new();
+    for profile in profiles.borrow().iter() {
+        selector.append(Some(&profile.id), &profile.name);
+    }
+    selector.set_active_id(Some(&active_profile.borrow()));
+    selector.set_hexpand(true);
+    let add_profile = Button::with_label("Добавить");
+    let delete_profile = Button::with_label("Удалить");
+    let profile_row = GtkBox::new(Orientation::Horizontal, 6);
+    profile_row.append(&selector);
+    profile_row.append(&add_profile);
+    profile_row.append(&delete_profile);
+    card.append(&profile_row);
+
+    let current = config.active_api_profile();
+    add_entry(&card, &mut entries, "profile_name", "Название", &current.name, false);
+    add_entry(&card, &mut entries, "base_url", "API URL", &current.base_url, false);
+    add_entry(&card, &mut entries, "api_key", "Ключ", &current.api_key, true);
     let model_label = Label::new(Some("Модель"));
     model_label.set_xalign(0.0);
     model_label.add_css_class("settings-field-label");
     card.append(&model_label);
-    let model = build_model_combo(&config.model_name);
+    let model = build_model_combo(&current.model_name);
     model.set_hexpand(true);
     let reasoning_effort = build_effort_combo(&config.reasoning_effort);
     let model_row = GtkBox::new(Orientation::Horizontal, 8);
@@ -136,16 +169,132 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
     model_row.append(&effort_label);
     model_row.append(&reasoning_effort);
     card.append(&model_row);
+    let load_models = Button::with_label("Загрузить модели");
+    load_models.set_halign(gtk::Align::Start);
+    card.append(&load_models);
+
+    let entries = Rc::new(RefCell::new(entries));
+    selector.connect_changed({
+        let profiles = profiles.clone();
+        let active_profile = active_profile.clone();
+        let updating = updating.clone();
+        let entries = entries.clone();
+        let model = model.clone();
+        move |selector| {
+            if updating.get() {
+                return;
+            }
+            let Some(id) = selector.active_id().map(|id| id.to_string()) else { return };
+            save_profile_form(&profiles, &active_profile, &entries.borrow(), &model);
+            *active_profile.borrow_mut() = id.clone();
+            if let Some(profile) = profiles.borrow().iter().find(|profile| profile.id == id).cloned() {
+                load_profile_form(&profile, &entries.borrow(), &model);
+            }
+        }
+    });
+
+    add_profile.connect_clicked({
+        let profiles = profiles.clone();
+        let active_profile = active_profile.clone();
+        let updating = updating.clone();
+        let entries = entries.clone();
+        let model = model.clone();
+        let selector = selector.clone();
+        move |_| {
+            save_profile_form(&profiles, &active_profile, &entries.borrow(), &model);
+            let mut next = current_profile_form(&profiles, &active_profile, &entries.borrow(), &model);
+            next.id = format!("profile-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
+            next.name = format!("{} — копия", next.name);
+            profiles.borrow_mut().push(next.clone());
+            *active_profile.borrow_mut() = next.id.clone();
+            updating.set(true);
+            rebuild_profile_selector(&selector, &profiles.borrow(), &next.id);
+            load_profile_form(&next, &entries.borrow(), &model);
+            updating.set(false);
+        }
+    });
+
+    delete_profile.connect_clicked({
+        let profiles = profiles.clone();
+        let active_profile = active_profile.clone();
+        let updating = updating.clone();
+        let entries = entries.clone();
+        let model = model.clone();
+        let selector = selector.clone();
+        let save_status = save_status.clone();
+        move |_| {
+            if profiles.borrow().len() <= 1 {
+                save_status.remove_css_class("success");
+                save_status.add_css_class("error");
+                save_status.set_text("Нельзя удалить последний профиль API.");
+                return;
+            }
+            let active = active_profile.borrow().clone();
+            profiles.borrow_mut().retain(|profile| profile.id != active);
+            let next = profiles.borrow()[0].clone();
+            *active_profile.borrow_mut() = next.id.clone();
+            updating.set(true);
+            rebuild_profile_selector(&selector, &profiles.borrow(), &next.id);
+            load_profile_form(&next, &entries.borrow(), &model);
+            updating.set(false);
+            save_status.set_text("Профиль удалён. Нажмите «Сохранить».");
+        }
+    });
+
+    load_models.connect_clicked({
+        let profiles = profiles.clone();
+        let active_profile = active_profile.clone();
+        let entries = entries.clone();
+        let model = model.clone();
+        let save_status = save_status.clone();
+        move |button| {
+            let profile = current_profile_form(&profiles, &active_profile, &entries.borrow(), &model);
+            button.set_sensitive(false);
+            button.set_label("Загрузка…");
+            save_status.set_text("Загружаю модели…");
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sender.send(fetch_models(&profile.base_url, &profile.api_key));
+            });
+            let button = button.clone();
+            let model = model.clone();
+            let save_status = save_status.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                match receiver.try_recv() {
+                    Ok(Ok(models)) => {
+                        let current = combo_text(&model);
+                        set_model_choices(&model, &current, &models);
+                        save_status.remove_css_class("error");
+                        save_status.add_css_class("success");
+                        save_status.set_text(&format!("Загружено моделей: {}. Нажмите «Сохранить».", models.len()));
+                        button.set_sensitive(true);
+                        button.set_label("Загрузить модели");
+                        glib::ControlFlow::Break
+                    }
+                    Ok(Err(message)) => {
+                        save_status.remove_css_class("success");
+                        save_status.add_css_class("error");
+                        save_status.set_text(&message);
+                        button.set_sensitive(true);
+                        button.set_label("Загрузить модели");
+                        glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                }
+            });
+        }
+    });
 
     // --- Поиск ---
     let card = section(&content, "Поиск");
     let yandex = group(&card, "Yandex");
-    add_entry(&yandex, &mut entries, "yandex_url", "URL", &config.yandex_url, false);
-    add_entry(&yandex, &mut entries, "yandex_key", "Ключ", &config.yandex_key, true);
+    add_entry(&yandex, &mut *entries.borrow_mut(), "yandex_url", "URL", &config.yandex_url, false);
+    add_entry(&yandex, &mut *entries.borrow_mut(), "yandex_key", "Ключ", &config.yandex_key, true);
     let deepseek = group(&card, "DeepSeek");
     add_entry(
         &deepseek,
-        &mut entries,
+        &mut *entries.borrow_mut(),
         "deepseek_search_url",
         "URL",
         &config.deepseek_search_url,
@@ -153,7 +302,7 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
     );
     add_entry(
         &deepseek,
-        &mut entries,
+        &mut *entries.borrow_mut(),
         "deepseek_search_key",
         "Ключ",
         &config.deepseek_search_key,
@@ -161,7 +310,7 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
     );
     add_entry(
         &deepseek,
-        &mut entries,
+        &mut *entries.borrow_mut(),
         "deepseek_search_max_uses",
         "Количество поисков на запрос",
         &config.deepseek_search_max_uses.to_string(),
@@ -170,10 +319,10 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
 
     // --- Визуальные инструменты ---
     let card = section(&content, "Визуальные инструменты");
-    add_entry(&card, &mut entries, "browser_executable", "Команда браузера", &config.browser_executable, false);
+    add_entry(&card, &mut *entries.borrow_mut(), "browser_executable", "Команда браузера", &config.browser_executable, false);
     add_entry(
         &card,
-        &mut entries,
+        &mut *entries.borrow_mut(),
         "terminal_command",
         "Команда терминала (пример: alacritty -e /bin/fish)",
         &config.terminal_command,
@@ -182,7 +331,7 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
 
     // --- Просмотр файлов ---
     let card = section(&content, "Просмотр файлов");
-    add_entry(&card, &mut entries, "default_text_editor", "Программа по умолчанию", &config.default_text_editor, false);
+    add_entry(&card, &mut *entries.borrow_mut(), "default_text_editor", "Программа по умолчанию", &config.default_text_editor, false);
 
     let associations: Rc<RefCell<Vec<Rc<AssociationRow>>>> = Rc::new(RefCell::new(Vec::new()));
     let list = GtkBox::new(Orientation::Vertical, 6);
@@ -201,12 +350,6 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
 
     let scrolled = ScrolledWindow::builder().child(&content).vexpand(true).build();
     scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Always);
-    let save_status = Label::new(None);
-    save_status.set_xalign(0.0);
-    save_status.set_margin_start(16);
-    save_status.set_margin_end(16);
-    save_status.set_margin_bottom(10);
-    save_status.set_wrap(true);
 
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.add_css_class("walter-settings-root");
@@ -252,10 +395,20 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
     overlay.add_overlay(&border);
     window.set_child(Some(&overlay));
 
-    let form = Form { entries, model, reasoning_effort, associations };
+    let form = Form {
+        entries: entries.borrow().clone(),
+        model,
+        reasoning_effort,
+        associations,
+        profiles: ProfileForm { profiles, active: active_profile, updating },
+    };
     let window_for_save = window.clone();
     save_button.connect_clicked(move |_| {
+        save_profile_form(&form.profiles.profiles, &form.profiles.active, &form.entries, &form.model);
         let mut next = Config::load();
+        next.api_profiles = form.profiles.profiles.borrow().clone();
+        next.active_profile = form.profiles.active.borrow().clone();
+        next.sync_profiles();
         next.model_name = combo_text(&form.model);
         next.reasoning_effort = effort_value(&form.reasoning_effort);
         next.base_url = text(&form, "base_url");
@@ -306,6 +459,122 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
         });
     }
     window
+}
+
+fn current_profile_form(
+    profiles: &Rc<RefCell<Vec<ApiProfile>>>,
+    active: &Rc<RefCell<String>>,
+    entries: &HashMap<&'static str, Entry>,
+    model: &ComboBoxText,
+) -> ApiProfile {
+    profiles
+        .borrow()
+        .iter()
+        .find(|profile| profile.id == active.borrow().as_str())
+        .cloned()
+        .map(|mut profile| {
+            profile.name = entries["profile_name"].text().trim().to_string();
+            profile.base_url = entries["base_url"].text().trim().to_string();
+            profile.api_key = entries["api_key"].text().trim().to_string();
+            profile.model_name = combo_text(model);
+            profile
+        })
+        .unwrap_or_else(|| ApiProfile {
+            id: active.borrow().clone(),
+            name: entries["profile_name"].text().trim().to_string(),
+            base_url: entries["base_url"].text().trim().to_string(),
+            api_key: entries["api_key"].text().trim().to_string(),
+            model_name: combo_text(model),
+        })
+}
+
+fn save_profile_form(
+    profiles: &Rc<RefCell<Vec<ApiProfile>>>,
+    active: &Rc<RefCell<String>>,
+    entries: &HashMap<&'static str, Entry>,
+    model: &ComboBoxText,
+) {
+    let current = current_profile_form(profiles, active, entries, model);
+    let mut profiles = profiles.borrow_mut();
+    if let Some(existing) = profiles.iter_mut().find(|profile| profile.id == current.id) {
+        *existing = current;
+    } else {
+        profiles.push(current);
+    }
+}
+
+fn load_profile_form(profile: &ApiProfile, entries: &HashMap<&'static str, Entry>, model: &ComboBoxText) {
+    entries["profile_name"].set_text(&profile.name);
+    entries["base_url"].set_text(&profile.base_url);
+    entries["api_key"].set_text(&profile.api_key);
+    set_model_choices(model, &profile.model_name, &[]);
+}
+
+fn rebuild_profile_selector(selector: &ComboBoxText, profiles: &[ApiProfile], active: &str) {
+    selector.remove_all();
+    for profile in profiles {
+        selector.append(Some(&profile.id), &profile.name);
+    }
+    selector.set_active_id(Some(active));
+}
+
+fn set_model_choices(combo: &ComboBoxText, current: &str, models: &[String]) {
+    let defaults: Vec<String> = ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro", "deepseek-flash"]
+        .into_iter().map(str::to_string).collect();
+    let models = if models.is_empty() { defaults.as_slice() } else { models };
+    combo.remove_all();
+    let mut selected = None;
+    for (index, model) in models.iter().enumerate() {
+        combo.append_text(model);
+        if model == current {
+            selected = Some(index as u32);
+        }
+    }
+    if selected.is_none() && !current.trim().is_empty() {
+        combo.append_text(current);
+        selected = Some(models.len() as u32);
+    }
+    combo.set_active(selected.or(Some(0)));
+}
+
+fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
+    if base_url.trim().is_empty() {
+        return Err("Укажите API URL перед загрузкой моделей.".to_string());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|_| "Не удалось создать HTTP client.".to_string())?;
+    let response = client
+        .get(models_endpoint(base_url))
+        .bearer_auth(api_key)
+        .send()
+        .map_err(|_| "Не удалось подключиться к API моделей.".to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("Загрузка моделей: HTTP {status}"));
+    }
+    let value: serde_json::Value = response
+        .json()
+        .map_err(|_| "API моделей вернул неверный JSON.".to_string())?;
+    let items = value
+        .get("data")
+        .or_else(|| value.get("models"))
+        .and_then(serde_json::Value::as_array)
+        .or_else(|| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut models: Vec<String> = items
+        .iter()
+        .filter_map(|item| item.get("id").and_then(serde_json::Value::as_str).map(str::to_string))
+        .filter(|id| !id.trim().is_empty())
+        .collect();
+    models.sort();
+    models.dedup();
+    if models.is_empty() {
+        return Err("API вернул пустой список моделей.".to_string());
+    }
+    Ok(models)
 }
 
 fn rounded_rectangle(
