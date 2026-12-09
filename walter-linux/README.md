@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.28.0 — переключаемые профили API:
+
+- настройки получили `ApiProfile`: добавление копии, удаление, переключение активного профиля с отдельными URL/key/model;
+- старый config автоматически мигрируется в `Основной` без потери ключа; legacy-поля backend синхронизируются с активным профилем;
+- кнопка «Загрузить модели» вызывает `/models` в отдельном потоке по URL/key из формы и обновляет ComboBox;
+- `/chat/completions` корректно преобразуется в `/models`; ошибки HTTP/JSON без response body и секретов;
+- mock integration: add=2 profiles, loaded=2 models, delete=1/default; GUI screenshot подтверждён;
+- regression tests миграции/switch/endpoint; API-PROFILES.md; Privacy audit и Release core/tools/cli/SHA256.
+
 v0.27.2 — встроенный terminal panel:
 
 - transcript/chat_root/scrolled/tool panel получили явный zero-min-width и Paned shrink/resize contract;

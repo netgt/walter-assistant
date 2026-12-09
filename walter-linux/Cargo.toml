@@ -1,13 +1,13 @@
 [package]
 name = "walter-linux"
-version = "0.27.2"
+version = "0.28.0"
 edition = "2024"
 description = "Walter — персональный агент-ассистент для Linux (GTK4, Wayland/niri)"
 
 [dependencies]
 gtk4 = { version = "0.11", features = ["v4_10"] }
 glib = "0.22"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "rustls-tls-native-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "rustls-tls-native-roots", "blocking"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util", "process", "sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

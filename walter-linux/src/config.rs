@@ -31,8 +31,33 @@ impl Default for FileAssociation {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct ApiProfile {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub model_name: String,
+}
+
+impl Default for ApiProfile {
+    fn default() -> Self {
+        Self {
+            id: "default".to_string(),
+            name: "Основной".to_string(),
+            base_url: "https://api.deepseek.com/chat/completions".to_string(),
+            api_key: String::new(),
+            model_name: "deepseek-chat".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
     // --- Модель ---
+    pub api_profiles: Vec<ApiProfile>,
+    pub active_profile: String,
+    /// Legacy-поля активного профиля: используются существующим backend кодом.
     pub api_key: String,
     pub base_url: String,
     pub model_name: String,
@@ -77,6 +102,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            api_profiles: Vec::new(),
+            active_profile: "default".to_string(),
             api_key: String::new(),
             base_url: "https://api.deepseek.com/chat/completions".to_string(),
             model_name: "deepseek-chat".to_string(),
@@ -129,6 +156,46 @@ fn default_browser_executable() -> String {
 }
 
 impl Config {
+    /// Профили с обратной миграцией старого config и валидный активный id.
+    pub fn normalized_profiles(&self) -> (Vec<ApiProfile>, String) {
+        let mut profiles = if self.api_profiles.is_empty() {
+            vec![ApiProfile {
+                id: "default".to_string(),
+                name: "Основной".to_string(),
+                base_url: self.base_url.clone(),
+                api_key: self.api_key.clone(),
+                model_name: self.model_name.clone(),
+            }]
+        } else {
+            self.api_profiles.clone()
+        };
+        if profiles.is_empty() {
+            profiles.push(ApiProfile::default());
+        }
+        let active = if profiles.iter().any(|profile| profile.id == self.active_profile) {
+            self.active_profile.clone()
+        } else {
+            profiles[0].id.clone()
+        };
+        (profiles, active)
+    }
+
+    pub fn active_api_profile(&self) -> ApiProfile {
+        let (profiles, active) = self.normalized_profiles();
+        profiles.into_iter().find(|profile| profile.id == active).unwrap_or_default()
+    }
+
+    /// Синхронизирует профили и legacy-поля активного профиля.
+    pub fn sync_profiles(&mut self) {
+        let (profiles, active) = self.normalized_profiles();
+        self.api_profiles = profiles;
+        self.active_profile = active;
+        let profile = self.active_api_profile();
+        self.base_url = profile.base_url;
+        self.api_key = profile.api_key;
+        self.model_name = profile.model_name;
+    }
+
     pub fn path() -> PathBuf {
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
@@ -137,10 +204,12 @@ impl Config {
     }
 
     pub fn load() -> Self {
-        std::fs::read_to_string(Self::path())
+        let mut config: Config = std::fs::read_to_string(Self::path())
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        config.sync_profiles();
+        config
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -148,7 +217,9 @@ impl Config {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, serde_json::to_string_pretty(self)?)
+        let mut config = self.clone();
+        config.sync_profiles();
+        std::fs::write(path, serde_json::to_string_pretty(&config)?)
     }
 
     /// Команда открытия файла: ассоциация по расширению или текстовый редактор по умолчанию.
@@ -167,6 +238,18 @@ impl Config {
             .unwrap_or_else(|| self.default_text_editor.clone());
         split_command(&template, path)
     }
+}
+
+/// OpenAI-compatible `/models` endpoint из URL chat completions или базового API URL.
+pub fn models_endpoint(base_url: &str) -> String {
+    let url = base_url.trim().trim_end_matches('/');
+    if url.ends_with("/models") {
+        return url.to_string();
+    }
+    if let Some(prefix) = url.strip_suffix("/chat/completions") {
+        return format!("{prefix}/models");
+    }
+    format!("{url}/models")
 }
 
 /// Разбивает команду-шаблон на argv, заменяя %f путём файла.
@@ -215,5 +298,36 @@ mod tests {
         config.file_associations = vec![FileAssociation { ext: "docx".to_string(), command: "r7-office --view=%f".to_string() }];
         let argv = config.open_command_for("/tmp/договор.docx");
         assert_eq!(argv, vec!["r7-office", "--view=/tmp/договор.docx"]);
+    }
+
+    #[test]
+    fn profiles_migrate_and_switch_without_losing_legacy_values() {
+        let mut config: Config = serde_json::from_str(
+            r#"{"api_key":"secret-placeholder","base_url":"https://example.com/v1/chat/completions","model_name":"fixture-model"}"#,
+        ).unwrap();
+        config.sync_profiles();
+        assert_eq!(config.api_profiles.len(), 1);
+        assert_eq!(config.active_profile, "default");
+        let second = ApiProfile {
+            id: "second".to_string(),
+            name: "Second".to_string(),
+            base_url: "https://example.org/v1".to_string(),
+            api_key: "other-placeholder".to_string(),
+            model_name: "other-model".to_string(),
+        };
+        config.api_profiles.push(second);
+        config.active_profile = "second".to_string();
+        config.sync_profiles();
+        assert_eq!(config.base_url, "https://example.org/v1");
+        assert_eq!(config.api_key, "other-placeholder");
+        assert_eq!(config.model_name, "other-model");
+    }
+
+    #[test]
+    fn models_endpoint_handles_common_api_urls() {
+        assert_eq!(models_endpoint("https://example.com/v1/chat/completions"), "https://example.com/v1/models");
+        assert_eq!(models_endpoint("https://example.com/v1"), "https://example.com/v1/models");
+        assert_eq!(models_endpoint("https://example.com/v1/models"), "https://example.com/v1/models");
+        assert_eq!(models_endpoint("https://example.com"), "https://example.com/models");
     }
 }
