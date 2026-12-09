@@ -6815,12 +6815,7 @@ private fun SettingsScreen(
     var modelMenu by remember { mutableStateOf(false) }
     var profileMenu by remember { mutableStateOf(false) }
     var effortMenu by remember { mutableStateOf(false) }
-    val effortOptions = listOf(
-        "" to "По умолчанию",
-        "low" to "Низкое",
-        "medium" to "Среднее",
-        "high" to "Высокое"
-    )
+    val effortOptions = ModelSettings.EFFORT_LEVELS
     BackHandler(onBack = onClose)
     Column(
         Modifier
@@ -6963,7 +6958,7 @@ private fun SettingsScreen(
                 Spacer(Modifier.width(8.dp))
                 Box(Modifier.weight(1f)) {
                     OutlinedTextField(
-                        value = effortOptions.firstOrNull { it.first == effortInput }?.second ?: "По умолчанию",
+                        value = effortInput.ifBlank { ModelSettings.DEFAULT_EFFORT },
                         onValueChange = { },
                         readOnly = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -6977,9 +6972,9 @@ private fun SettingsScreen(
                         }
                     )
                     DropdownMenu(expanded = effortMenu, onDismissRequest = { effortMenu = false }) {
-                        effortOptions.forEach { (value, label) ->
+                        effortOptions.forEach { value ->
                             DropdownMenuItem(
-                                text = { Text(label) },
+                                text = { Text(value) },
                                 onClick = {
                                     effortInput = value
                                     onProfileChanged(activeProfile.copy(effort = value))

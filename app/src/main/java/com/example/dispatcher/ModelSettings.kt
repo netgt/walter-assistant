@@ -11,7 +11,8 @@ import java.net.URI
 /** Выбранная модель и универсальный OpenAI-совместимый каталог /models. */
 object ModelSettings {
     const val DEFAULT_MODEL = "deepseek-chat"
-    const val DEFAULT_EFFORT = ""
+    const val DEFAULT_EFFORT = "low"
+    val EFFORT_LEVELS = listOf("low", "medium", "high", "xhigh", "max")
 
     fun selected(prefs: SharedPreferences): String =
         prefs.getString(Prefs.KEY_MODEL, DEFAULT_MODEL)?.trim()
@@ -19,7 +20,7 @@ object ModelSettings {
 
     fun selectedEffort(prefs: SharedPreferences): String =
         prefs.getString(Prefs.KEY_REASONING_EFFORT, DEFAULT_EFFORT)?.trim().orEmpty()
-            .takeIf { it in setOf("low", "medium", "high") } ?: DEFAULT_EFFORT
+            .takeIf { it in EFFORT_LEVELS } ?: DEFAULT_EFFORT
 
     /** /v1/chat/completions → /v1/models; /chat/completions → /models; /v1 → /v1/models. */
     fun modelsEndpoint(baseUrl: String): String {
@@ -34,9 +35,9 @@ object ModelSettings {
         return URI(uri.scheme, uri.authority, modelsPath, null, null).toString()
     }
 
-    /** default не добавляет поле: провайдеры без reasoning_effort продолжают работать. */
+    /** Низкий уровень по умолчанию; поддержка конкретных значений зависит от провайдера. */
     fun withReasoningEffort(body: JSONObject, effort: String): JSONObject {
-        if (effort in setOf("low", "medium", "high")) body.put("reasoning_effort", effort)
+        if (effort in EFFORT_LEVELS) body.put("reasoning_effort", effort)
         return body
     }
 

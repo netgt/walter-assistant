@@ -52,12 +52,13 @@ class ModelSettingsTest {
     }
 
     @Test
-    fun reasoningEffortIsOptionalAndExplicit() {
-        val defaultBody = org.json.JSONObject()
-        ModelSettings.withReasoningEffort(defaultBody, "")
-        org.junit.Assert.assertFalse(defaultBody.has("reasoning_effort"))
-        val highBody = ModelSettings.withReasoningEffort(org.json.JSONObject(), "high")
-        assertEquals("high", highBody.getString("reasoning_effort"))
+    fun reasoningEffortAllowsFiveNamedLevels() {
+        ModelSettings.EFFORT_LEVELS.forEach { level ->
+            val body = ModelSettings.withReasoningEffort(org.json.JSONObject(), level)
+            assertEquals(level, body.getString("reasoning_effort"))
+        }
+        val emptyBody = ModelSettings.withReasoningEffort(org.json.JSONObject(), "")
+        org.junit.Assert.assertFalse(emptyBody.has("reasoning_effort"))
         val invalidBody = ModelSettings.withReasoningEffort(org.json.JSONObject(), "ultra")
         org.junit.Assert.assertFalse(invalidBody.has("reasoning_effort"))
     }

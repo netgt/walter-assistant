@@ -12,7 +12,7 @@ data class ModelProfile(
     val url: String = "",
     val key: String = "",
     val model: String = "",
-    val effort: String = ""
+    val effort: String = ModelSettings.DEFAULT_EFFORT
 )
 
 /**
@@ -47,7 +47,7 @@ object ModelProfiles {
                     url = optText(o, "url"),
                     key = optText(o, "key"),
                     model = optText(o, "model"),
-                    effort = optText(o, "effort")
+                    effort = optText(o, "effort").ifBlank { ModelSettings.DEFAULT_EFFORT }
                 )
             }
         }.getOrDefault(emptyList())
@@ -56,7 +56,17 @@ object ModelProfiles {
     /** При первом чтении переносит прежние одиночные настройки в профиль «Основной». */
     fun load(context: Context, prefs: SharedPreferences): List<ModelProfile> {
         val storedRaw = SecurePrefs.read(context, prefs, KEY_PROFILES, "")
-        if (storedRaw.isNotBlank()) return fromJson(storedRaw) // [] — явно удалены все профили, не мигрируем заново
+        if (storedRaw.isNotBlank()) {
+            val stored = fromJson(storedRaw)
+            val normalized = stored.map { if (it.effort.isBlank()) it.copy(effort = ModelSettings.DEFAULT_EFFORT) else it }
+            if (normalized != stored) {
+                save(context, prefs, normalized)
+                normalized.firstOrNull { it.id == prefs.getLong(KEY_ACTIVE, 0L) }?.let {
+                    applyActive(context, prefs, it)
+                }
+            }
+            return normalized
+        }
 
         val profile = ModelProfile(
             id = 1L,
@@ -65,6 +75,7 @@ object ModelProfiles {
             key = SecurePrefs.read(context, prefs, Prefs.KEY_API, ""),
             model = prefs.getString(Prefs.KEY_MODEL, ModelSettings.DEFAULT_MODEL).orEmpty(),
             effort = prefs.getString(Prefs.KEY_REASONING_EFFORT, ModelSettings.DEFAULT_EFFORT).orEmpty()
+                .ifBlank { ModelSettings.DEFAULT_EFFORT }
         )
         return listOf(profile).also {
             save(context, prefs, it)
