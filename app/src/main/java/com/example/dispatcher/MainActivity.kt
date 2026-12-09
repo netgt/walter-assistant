@@ -1174,7 +1174,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 onEvents = { replyEvents = it },
                                 onTool = { t -> usedTools = usedTools + t; planTools += t }
                             )
-                            val resultFiles = if (usedTools.any { it in FILE_RESULT_ACTIONS }) replyFiles else emptyList()
+                            val showCards = CardVisibility.shouldShow(q)
+                            val resultFiles = if (usedTools.any { it in FILE_RESULT_ACTIONS } || (showCards && usedTools.any { it in LISTING_ACTIONS })) replyFiles else emptyList()
                             if (reply.contains("\u0000CONFIRM::") || reply.startsWith("CONFIRM::")) {
                                 val (_, confirmText0) = splitConfirmReply(reply)
                                 val confirmText = confirmText0
@@ -1198,7 +1199,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 requestBioConfirm(confirmList.last(), ev, key)
                                 return@launch
                             }
-                            val finalList = (threads[key] ?: withUser).dropLast(1) + Msg(false, reply, files = resultFiles)
+                            val cardEvents = if (showCards && usedTools.any { it in EVENT_LIST_ACTIONS }) replyEvents else emptyList()
+                            val finalList = (threads[key] ?: withUser).dropLast(1) + Msg(false, reply, files = resultFiles, events = cardEvents)
                             threads = threads + (key to finalList)
                             saveThread(prefs, key, finalList)
                             rememberText("agent", reply, key)
@@ -1930,8 +1932,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 removeTask(runUid)
                                 bubbleDone = false
                             }
-                            val resultFiles = if (usedTools.any { it in FILE_RESULT_ACTIONS }) replyFiles else emptyList()
-                            messages[curIdx] = Msg(false, reply, files = resultFiles)
+                            val showCards = CardVisibility.shouldShow(q)
+                            val resultFiles = if (usedTools.any { it in FILE_RESULT_ACTIONS } || (showCards && usedTools.any { it in LISTING_ACTIONS })) replyFiles else emptyList()
+                            val cardEvents = if (showCards && usedTools.any { it in EVENT_LIST_ACTIONS }) replyEvents else emptyList()
+                            messages[curIdx] = Msg(false, reply, files = resultFiles, events = cardEvents)
                             persist()
                             rememberText("agent", reply, "main")
                             alerts = AlertStore.load(prefs)
@@ -3408,7 +3412,7 @@ $mem
                 msgs.put(JSONObject().put("role", "assistant").put("content", JSONObject()
                     .put("action", replay.action).put("query", replayQuery).toString()))
                 msgs.put(JSONObject().put("role", "user").put("content",
-                    dataPrompt(replay.action, raw.take(24000))))
+                    dataPrompt(replay.action, raw.take(24000), CardVisibility.shouldShow(q))))
                 replayExecuted = true
             }
         }
@@ -3591,7 +3595,7 @@ $mem
                         if (f.exists()) collected += FileRef(f.name, f.absolutePath, FileStore.kindOf(f.name), f.length())
                     }
                 }
-                msgs.put(JSONObject().put("role", "user").put("content", dataPrompt(action.action, data)))
+                msgs.put(JSONObject().put("role", "user").put("content", dataPrompt(action.action, data, CardVisibility.shouldShow(q))))
                 }
             } else if (action.action == "ask_confirm") {
                 toolsUsed += action.action
@@ -3671,12 +3675,16 @@ $mem
     private val FILE_RESULT_ACTIONS = setOf("write_file", "create_file", "disk_download", "mail_download", "tg_download")
 
     /** Сообщение модели после исполнения инструмента. */
-    private fun dataPrompt(action: String, data: String): String {
+    private fun dataPrompt(action: String, data: String, showCards: Boolean): String {
         val extra = when {
+            action in LISTING_ACTIONS && showCards ->
+                " Список файлов показан карточками по явному запросу пользователя — в reply дай только краткую сводку."
             action in LISTING_ACTIONS ->
-                " Промежуточные списки файлов пользователю не показываются. Ответь конкретно по запросу; если список нужен для ответа, включи его в reply."
+                " Это конкретный вопрос, промежуточные карточки не показываются. Ответь по существу; нужные для ответа элементы включи в reply."
+            action in EVENT_LIST_ACTIONS && showCards ->
+                " События показаны карточками по явному запросу пользователя — в reply дай краткую сводку, без повторения всего списка."
             action in EVENT_LIST_ACTIONS ->
-                " Промежуточные карточки событий пользователю не показываются. Ответь конкретно по запросу; для анализа дай только аналитику, для списка — нужные элементы в reply."
+                " Это конкретный вопрос, промежуточные карточки не показываются. Ответь по существу; для анализа дай только аналитику."
             action == "alert_list" || action == "capability_list" ->
                 " В reply верни текст ДАННЫХ ПОЛНОСТЬЮ КАК ЕСТЬ, без переписывания, вступлений и сокращений."
             action == "write_file" || action == "create_file" || action == "disk_download" ->
