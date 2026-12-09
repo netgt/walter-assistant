@@ -1,5 +1,5 @@
 pkgname=('walter-linux' 'walter-linux-tools' 'walter-linux-cli')
-pkgver=0.28.2
+pkgver=0.28.3
 pkgrel=1
 pkgdesc="Walter — модульный персональный агент для Linux"
 arch=('x86_64')
@@ -52,6 +52,7 @@ package_walter-linux() {
   install -Dm644 BACKGROUND-EVENTS.md "$pkgdir/usr/share/doc/walter-linux/BACKGROUND-EVENTS.md"
   install -Dm644 QUICK-QUERY.md "$pkgdir/usr/share/doc/walter-linux/QUICK-QUERY.md"
   install -Dm644 API-PROFILES.md "$pkgdir/usr/share/doc/walter-linux/API-PROFILES.md"
+  install -Dm644 SEARCH.md "$pkgdir/usr/share/doc/walter-linux/SEARCH.md"
 }
 
 package_walter-linux-tools() {

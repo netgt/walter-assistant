@@ -4,6 +4,14 @@
 
 ## Статус
 
+v0.28.3 — исправлен поиск по всем трём источникам:
+
+- Yandex v1 мигрирован на Cloud Search API v2: POST + Api-Key + Base64 XML rawData и `passage` snippets;
+- DeepSeek Search `/v1/tools/search/messages` исправлен на `/anthropic/v1/messages`, duplicate `/messages` исключён;
+- DDG lite/html получает fallback на Instant Answer API при anti-bot challenge;
+- live tool: Yandex=true, DeepSeek Search=true, DDG Instant Answer=true, 39 ссылок, ошибок нет;
+- regression tests endpoints, Yandex v2 XML и DDG Instant parsing; SEARCH.md; Privacy audit и Release core/tools/cli/SHA256.
+
 v0.28.2:
 
 - в список усилений добавлено `xhigh` между `high` и `max`;

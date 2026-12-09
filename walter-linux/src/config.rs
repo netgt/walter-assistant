@@ -113,7 +113,7 @@ impl Default for Config {
             model_name: "deepseek-chat".to_string(),
             reasoning_effort: String::new(),
             yandex_key: String::new(),
-            yandex_url: "https://yandex.ru/search/xml".to_string(),
+            yandex_url: "https://searchapi.api.cloud.yandex.net/v2/web/search".to_string(),
             deepseek_search_url: "https://api.deepseek.com/anthropic/v1".to_string(),
             deepseek_search_key: String::new(),
             deepseek_search_model: "deepseek-v4-flash".to_string(),
@@ -201,6 +201,17 @@ impl Config {
         self.model_name = profile.model_name;
     }
 
+    /// Миграция поисковых endpoints: Yandex v1 больше не принимает запросы,
+    /// а DeepSeek Search использует Anthropic `/messages`, не `/v1/tools/search/messages`.
+    pub fn normalize_search_urls(&mut self) {
+        if self.yandex_url.trim().is_empty() || self.yandex_url.contains("yandex.ru/search/xml") {
+            self.yandex_url = "https://searchapi.api.cloud.yandex.net/v2/web/search".to_string();
+        }
+        if self.deepseek_search_url.trim_end_matches('/').ends_with("/v1/tools/search") {
+            self.deepseek_search_url = "https://api.deepseek.com/anthropic/v1".to_string();
+        }
+    }
+
     pub fn path() -> PathBuf {
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
@@ -214,6 +225,7 @@ impl Config {
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
         config.sync_profiles();
+        config.normalize_search_urls();
         config
     }
 
@@ -224,6 +236,7 @@ impl Config {
         }
         let mut config = self.clone();
         config.sync_profiles();
+        config.normalize_search_urls();
         std::fs::write(path, serde_json::to_string_pretty(&config)?)
     }
 
@@ -336,5 +349,15 @@ mod tests {
         assert_eq!(models_endpoint("https://example.com/v1"), "https://example.com/v1/models");
         assert_eq!(models_endpoint("https://example.com/v1/models"), "https://example.com/v1/models");
         assert_eq!(models_endpoint("https://example.com"), "https://example.com/models");
+    }
+
+    #[test]
+    fn search_urls_migrate_to_supported_gateways() {
+        let mut config = Config::default();
+        config.yandex_url = "https://yandex.ru/search/xml".to_string();
+        config.deepseek_search_url = "https://api.deepseek.com/v1/tools/search".to_string();
+        config.normalize_search_urls();
+        assert_eq!(config.yandex_url, "https://searchapi.api.cloud.yandex.net/v2/web/search");
+        assert_eq!(config.deepseek_search_url, "https://api.deepseek.com/anthropic/v1");
     }
 }
