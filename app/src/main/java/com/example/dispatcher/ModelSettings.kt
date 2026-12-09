@@ -11,8 +11,8 @@ import java.net.URI
 /** Выбранная модель и универсальный OpenAI-совместимый каталог /models. */
 object ModelSettings {
     const val DEFAULT_MODEL = "deepseek-chat"
-    const val DEFAULT_EFFORT = "low"
-    val EFFORT_LEVELS = listOf("low", "medium", "high", "xhigh", "max")
+    const val DEFAULT_EFFORT = "default"
+    val EFFORT_LEVELS = listOf("default", "low", "medium", "high", "xhigh", "max")
 
     fun selected(prefs: SharedPreferences): String =
         prefs.getString(Prefs.KEY_MODEL, DEFAULT_MODEL)?.trim()
@@ -35,9 +35,9 @@ object ModelSettings {
         return URI(uri.scheme, uri.authority, modelsPath, null, null).toString()
     }
 
-    /** Низкий уровень по умолчанию; поддержка конкретных значений зависит от провайдера. */
+    /** default не отправляет reasoning_effort; остальные уровни передаются провайдеру. */
     fun withReasoningEffort(body: JSONObject, effort: String): JSONObject {
-        if (effort in EFFORT_LEVELS) body.put("reasoning_effort", effort)
+        if (effort != DEFAULT_EFFORT && effort in EFFORT_LEVELS) body.put("reasoning_effort", effort)
         return body
     }
 
