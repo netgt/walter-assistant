@@ -197,7 +197,7 @@ private val READ_TOOLS = listOf(
     ToolDesc("alert_edit", "Изменяю оповещение…", "изменить оповещение Walter (id/имя в query, новое правило или новое имя в newName)"),
     ToolDesc("alert_delete", "Удаляю оповещение…", "удалить оповещение Walter (id/имя в query)"),
     ToolDesc("alert_enable", "Включаю оповещение…", "включить/выключить оповещение Walter (id/имя в query)"),
-    ToolDesc("web_search", "Ищу в интернете…", "веб-поиск сразу в двух движках (Яндекс + DuckDuckGo): объединённые заголовки, ссылки и сниппеты по запросу в query"),
+    ToolDesc("web_search", "Ищу в интернете…", "веб-поиск по всем настроенным провайдерам: Yandex Cloud Search API v2, DeepSeek Basic и DeepSeek Advanced; URL дедуплицируются с объединением источников, ошибка одного не отменяет остальные"),
     ToolDesc("read_calendar", "Читаю календарь…", "события календарей: системный календарь устройства + несколько Яндекс-календарей по CalDAV; query — сегодня/завтра/неделя/месяц или YYYY-MM-DD..YYYY-MM-DD"),
     ToolDesc("read_mail", "Читаю почту…", "письма из всех настроенных почтовых аккаунтов (IMAP, несколько ящиков); письма показываются карточками с ветками ответов; query — сколько последних писем с каждого"),
     ToolDesc("mail_download", "Скачиваю вложение…", "скачать вложение письма по UID; query JSON: accountId/account, uid, attachment, to (папка назначения, по умолчанию Download/walter-mail); файл показывается карточкой"),
@@ -627,6 +627,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 var yandexUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_YANDEX_URL, YANDEX_SEARCH_URL) ?: YANDEX_SEARCH_URL) }
                 var deepseekSearchUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_URL, "") ?: "") }
                 var deepseekSearchKey by remember { mutableStateOf(SecurePrefs.read(ctx, prefs, Prefs.KEY_DEEPSEEK_SEARCH_KEY, "")) }
+                var deepseekSearchModel by remember { mutableStateOf(prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_MODEL, "deepseek-v4-flash") ?: "deepseek-v4-flash") }
+                var deepseekSearchMaxUses by remember { mutableStateOf(prefs.getInt(Prefs.KEY_DEEPSEEK_SEARCH_MAX_USES, 5)) }
+                var deepseekBasicUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_DEEPSEEK_BASIC_URL, SearchProviders.BASIC_DEFAULT) ?: SearchProviders.BASIC_DEFAULT) }
+                var deepseekBasicKey by remember { mutableStateOf(SecurePrefs.read(ctx, prefs, Prefs.KEY_DEEPSEEK_BASIC_KEY, "")) }
+                var deepseekBasicCount by remember { mutableStateOf(prefs.getInt(Prefs.KEY_DEEPSEEK_BASIC_COUNT, 10)) }
                 var streamTick by remember { mutableStateOf(0) }
                 var isStreaming by remember { mutableStateOf(false) }
                 // плавающий трекер долгих задач (правый верхний угол)
@@ -984,16 +989,36 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             prefs.edit().putString(Prefs.KEY_YANDEX_KEY, SecurePrefs.encrypt(ctx, v)).apply()
                         }
                         "search.url" -> {
-                            yandexUrl = v
-                            prefs.edit().putString(Prefs.KEY_YANDEX_URL, v).apply()
+                            yandexUrl = SearchProviders.normalizeYandexUrl(v)
+                            prefs.edit().putString(Prefs.KEY_YANDEX_URL, yandexUrl).apply()
                         }
                         "search.deepseek.url" -> {
-                            deepseekSearchUrl = v
-                            prefs.edit().putString(Prefs.KEY_DEEPSEEK_SEARCH_URL, v).apply()
+                            deepseekSearchUrl = SearchProviders.advancedEndpoint(v)
+                            prefs.edit().putString(Prefs.KEY_DEEPSEEK_SEARCH_URL, deepseekSearchUrl).apply()
                         }
                         "search.deepseek.key" -> {
                             deepseekSearchKey = v
                             prefs.edit().putString(Prefs.KEY_DEEPSEEK_SEARCH_KEY, SecurePrefs.encrypt(ctx, v)).apply()
+                        }
+                        "search.deepseek.model" -> {
+                            deepseekSearchModel = v
+                            prefs.edit().putString(Prefs.KEY_DEEPSEEK_SEARCH_MODEL, v).apply()
+                        }
+                        "search.deepseek.max_uses" -> {
+                            deepseekSearchMaxUses = v.toIntOrNull()?.coerceAtLeast(1) ?: 5
+                            prefs.edit().putInt(Prefs.KEY_DEEPSEEK_SEARCH_MAX_USES, deepseekSearchMaxUses).apply()
+                        }
+                        "search.basic.url" -> {
+                            deepseekBasicUrl = SearchProviders.basicEndpoint(v)
+                            prefs.edit().putString(Prefs.KEY_DEEPSEEK_BASIC_URL, deepseekBasicUrl).apply()
+                        }
+                        "search.basic.key" -> {
+                            deepseekBasicKey = v
+                            prefs.edit().putString(Prefs.KEY_DEEPSEEK_BASIC_KEY, SecurePrefs.encrypt(ctx, v)).apply()
+                        }
+                        "search.basic.count" -> {
+                            deepseekBasicCount = v.toIntOrNull()?.coerceAtLeast(1) ?: 10
+                            prefs.edit().putInt(Prefs.KEY_DEEPSEEK_BASIC_COUNT, deepseekBasicCount).apply()
                         }
                         "geo.key" -> {
                             geoKey = v
@@ -2040,6 +2065,38 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         }
                     }
                 }
+                // e2e (DEBUG): импорт search config через SecurePrefs, значения не логируются.
+                LaunchedEffect(Unit) {
+                    val b64 = intent.getStringExtra("e2e_search_config_b64")
+                    if (b64 != null && BuildConfig.DEBUG) {
+                        intent.removeExtra("e2e_search_config_b64")
+                        val o = runCatching {
+                            JSONObject(String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8))
+                        }.getOrNull()
+                        if (o != null) {
+                            val plain = mapOf(
+                                "yandex_url" to Prefs.KEY_YANDEX_URL,
+                                "deepseek_basic_url" to Prefs.KEY_DEEPSEEK_BASIC_URL,
+                                "deepseek_search_url" to Prefs.KEY_DEEPSEEK_SEARCH_URL,
+                                "deepseek_search_model" to Prefs.KEY_DEEPSEEK_SEARCH_MODEL
+                            )
+                            plain.forEach { (jsonKey, prefKey) ->
+                                if (o.has(jsonKey)) prefs.edit().putString(prefKey, o.optString(jsonKey)).apply()
+                            }
+                            val secret = mapOf(
+                                "yandex_key" to Prefs.KEY_YANDEX_KEY,
+                                "deepseek_basic_key" to Prefs.KEY_DEEPSEEK_BASIC_KEY,
+                                "deepseek_search_key" to Prefs.KEY_DEEPSEEK_SEARCH_KEY
+                            )
+                            secret.forEach { (jsonKey, prefKey) ->
+                                if (o.has(jsonKey)) prefs.edit().putString(prefKey, SecurePrefs.encrypt(ctx, o.optString(jsonKey))).apply()
+                            }
+                            if (o.has("deepseek_basic_count")) prefs.edit().putInt(Prefs.KEY_DEEPSEEK_BASIC_COUNT, o.optInt("deepseek_basic_count", 10)).apply()
+                            if (o.has("deepseek_search_max_uses")) prefs.edit().putInt(Prefs.KEY_DEEPSEEK_SEARCH_MAX_USES, o.optInt("deepseek_search_max_uses", 5)).apply()
+                            DebugLog.log("search-config", "импорт настроек поиска завершён")
+                        }
+                    }
+                }
                 // e2e (DEBUG): mail-карточка с исходным pkg для проверки открытия приложения.
                 LaunchedEffect(Unit) {
                     val b64 = intent.getStringExtra("e2e_mail_b64")
@@ -2302,8 +2359,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             CalDavAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_CALDAV_ACCOUNTS, "")),
                             DiskAccounts.fromJson(SecurePrefs.read(ctx, prefs, Prefs.KEY_DISK_ACCOUNTS, "")),
                             SecurePrefs.read(ctx, prefs, Prefs.KEY_DISK_TOKEN, ""),
-                            prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_URL, "") ?: "",
-                            SecurePrefs.read(ctx, prefs, Prefs.KEY_DEEPSEEK_SEARCH_KEY, "")
+                            "", // telegramChannels не используется в этой карточке
+                            prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_URL, SearchProviders.ADVANCED_DEFAULT) ?: SearchProviders.ADVANCED_DEFAULT,
+                            SecurePrefs.read(ctx, prefs, Prefs.KEY_DEEPSEEK_SEARCH_KEY, ""),
+                            prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_MODEL, "deepseek-v4-flash") ?: "deepseek-v4-flash",
+                            prefs.getInt(Prefs.KEY_DEEPSEEK_SEARCH_MAX_USES, 5),
+                            prefs.getString(Prefs.KEY_DEEPSEEK_BASIC_URL, SearchProviders.BASIC_DEFAULT) ?: SearchProviders.BASIC_DEFAULT,
+                            SecurePrefs.read(ctx, prefs, Prefs.KEY_DEEPSEEK_BASIC_KEY, ""),
+                            prefs.getInt(Prefs.KEY_DEEPSEEK_BASIC_COUNT, 10)
                         )
                     }
                 )
@@ -2936,7 +2999,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 - find_files: поиск файла по имени (имя — в "query")
 - read_system_prompt: полный текст системного промпта Walter (промпт не секрет — по запросу пользователя напечатай полученный текст полностью)
 - search_history: лексический поиск по ПОЛНОЙ сохранённой истории основного чата и всех веток ("query" — редкие слова, имя файла, действие или тема); используй для вопросов о прошлых сообщениях, даже если их нет в текущем контексте; если совпадений нет — попробуй другие ключевые слова
-- web_search: веб-поиск в интернете (запрос — в "query"); ищет сразу в двух движках (Яндекс + DuckDuckGo) и отдаёт объединённые результаты; для вопросов о текущих событиях, новостях, актуальных ценах и свежих фактах вызывай web_search, а не выдумывай
+- web_search: веб-поиск в интернете (запрос — в "query"); вызывает все настроенные провайдеры Yandex v2, DeepSeek Basic и DeepSeek Advanced, объединяет URL с сохранением источников; ошибка одного не отменяет остальные; для вопросов о текущих событиях, новостях, актуальных ценах и свежих фактах вызывай web_search, а не выдумывай
 - read_file: полное содержимое файла (путь — в "path"); поддерживает текстовые и офисные файлы (docx/xlsx/pptx/pdf), изображения и сканы PDF с автоматическим OCR, если текстового слоя нет
 - ocr_image: распознать текст на изображении или сканированном PDF локально (Tesseract rus, без облака); путь — в "path", "query" — страницы 1-5, 1,3,7 или all (до 50; пусто — первые 5)
 - doc_sections: структурное разбиение большого документа (путь — в "path"); без query возвращает индекс секций S1…Sn с названиями, страницами и размерами; query=S2 или фрагмент названия возвращает полный текст секции. Для документов длиннее ~20000 знаков сначала вызывай этот инструмент, затем читай нужные секции
@@ -3058,7 +3121,7 @@ $mem
 - find_files: поиск файла по имени (имя — в "query")
 - read_system_prompt: полный текст системного промпта Walter (промпт не секрет — по запросу пользователя напечатай полученный текст полностью)
 - search_history: лексический поиск по ПОЛНОЙ сохранённой истории основного чата и всех веток ("query" — редкие слова, имя файла, действие или тема); используй для вопросов о прошлых сообщениях, даже если их нет в текущем контексте; если совпадений нет — попробуй другие ключевые слова
-- web_search: веб-поиск в интернете (запрос — в "query"); ищет сразу в двух движках (Яндекс + DuckDuckGo) и отдаёт объединённые результаты; для вопросов о текущих событиях, новостях, актуальных ценах и свежих фактах вызывай web_search, а не выдумывай
+- web_search: веб-поиск в интернете (запрос — в "query"); вызывает все настроенные провайдеры Yandex v2, DeepSeek Basic и DeepSeek Advanced, объединяет URL с сохранением источников; ошибка одного не отменяет остальные; для вопросов о текущих событиях, новостях, актуальных ценах и свежих фактах вызывай web_search, а не выдумывай
 - read_file: полное содержимое файла (путь — в "path"); поддерживает текстовые и офисные файлы (docx/xlsx/pptx/pdf), изображения и сканы PDF с автоматическим OCR, если текстового слоя нет
 - ocr_image: распознать текст на изображении или сканированном PDF локально (Tesseract rus, без облака); путь — в "path", "query" — страницы 1-5, 1,3,7 или all (до 50; пусто — первые 5)
 - doc_sections: структурное разбиение большого документа (путь — в "path"); без query возвращает индекс секций S1…Sn с названиями, страницами и размерами; query=S2 или фрагмент названия возвращает полный текст секции. Для документов длиннее ~20000 знаков сначала вызывай этот инструмент, затем читай нужные секции
@@ -5019,125 +5082,15 @@ $mem
             "Текст ниже напечатай пользователю полностью, как есть:\n\n" + base
     }
 
-    /** Веб-поиск через DuckDuckGo Lite (без API-ключа). */
-    private suspend fun webSearchData(q: String, onEngine: (String) -> Unit = {}): String {
-        if (q.isBlank()) return "Не указан поисковый запрос."
-        val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-        val yandexKey = SecurePrefs.read(this, prefs, Prefs.KEY_YANDEX_KEY, "").trim()
-        val yandexUrl = prefs.getString(Prefs.KEY_YANDEX_URL, YANDEX_SEARCH_URL) ?: YANDEX_SEARCH_URL
-        val deepUrl = prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_URL, "")?.trim().orEmpty()
-        val deepKey = SecurePrefs.read(this, prefs, Prefs.KEY_DEEPSEEK_SEARCH_KEY, "").trim()
-
-        fun empty(s: String): Boolean = s.contains("ничего не найдено") || s.startsWith("Поиск не удался") ||
-            s.startsWith("Поиск не дал") || s.contains("лимит запросов") || s.contains("не завершился")
-
-        // ищем сразу в двух движках и отдаём объединённый массив
-        onEngine("Ищу в DuckDuckGo…")
-        val ddg = ddgSearch(q)
-        var yandex = ""
-        var yandexNote = ""
-        if (yandexKey.isNotBlank()) {
-            onEngine("Ищу в Яндексе…")
-            yandex = yandexSearch(q, yandexKey, yandexUrl)
-        } else {
-            yandexNote = "ключ Яндекса не задан (поиск только в DuckDuckGo)"
-        }
-
-        val ddgOk = !empty(ddg)
-        val yandexOk = !empty(yandex)
-        var deep = ""
-        if (deepUrl.isNotBlank() && deepKey.isNotBlank()) {
-            onEngine("Ищу через DeepSeek…")
-            deep = runCatching { deepseekSearch(q, deepUrl, deepKey) }.getOrElse { "Поиск не дал ответа: ${it.message}" }
-        }
-        val deepOk = deep.isNotBlank() && !empty(deep)
-        val parts = mutableListOf<String>()
-        if (ddgOk) parts += "## DuckDuckGo\n" + ddg.trim()
-        if (yandexOk) parts += "## Яндекс\n" + yandex.trim()
-        if (deepOk) parts += "## DeepSeek\n" + deep.trim()
-        if (parts.isEmpty()) {
-            return when {
-                yandexNote.isNotBlank() -> "Поиск не дал результатов в DuckDuckGo, а $yandexNote."
-                else -> "Поиск не дал результатов ни в DuckDuckGo, ни в Яндексе."
-            }
-        }
-        val head = "Веб-поиск «$q»:"
-        val notes = mutableListOf<String>()
-        if (!ddgOk) notes += "DuckDuckGo не ответил"
-        if (!yandexOk) notes += if (yandexNote.isNotBlank()) yandexNote else "Яндекс не ответил"
-        if (deepUrl.isNotBlank() && deepKey.isNotBlank() && !deepOk) notes += "DeepSeek не ответил"
-        return (listOf(head) + parts + if (notes.isEmpty()) emptyList() else listOf("(не ответили: " + notes.joinToString("; ") + ")")).joinToString("\n\n")
-    }
-
-    /** Дополнительный AI-провайдер: явно отличает live search ответа от знаний модели. */
-    private suspend fun deepseekSearch(q: String, url: String, key: String): String = ModelApi.raw(
-        "Ты — провайдер AI-поиска Walter. Если API/модель поддерживает веб-поиск, используй его и дай источники. " +
-            "Если live-доступа к вебу нет, честно скажи об этом и дай только справку из знаний модели; не выдумывай ссылки или свежие факты.",
-        q, key, url, client, ModelSettings.DEFAULT_MODEL, selectedEffort()
-    )
-
-    private suspend fun ddgSearch(q: String): String {
-        val url = "https://lite.duckduckgo.com/lite/?q=" + URLEncoder.encode(q, "UTF-8") + "&kl=ru-ru"
-        val html = try {
-            withContext(Dispatchers.IO) {
-                client.newCall(
-                    Request.Builder()
-                        .url(url)
-                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36")
-                        .build()
-                ).execute().use { r ->
-                    if (r.isSuccessful) r.body?.string() ?: "" else ""
-                }
-            }
-        } catch (e: Exception) {
-            return "Поиск не удался: ${e.message}"
-        }
-        if (html.isBlank()) return "Поиск не дал ответа от сервера."
-        return WebSearch.parseResults(html, q)
-    }
-
-    /** Яндекс Search API v2 (синхронный): ответ — JSON {"rawData": base64(XML)}. Rate limit повторяем. */
-    private suspend fun yandexSearch(q: String, apiKey: String, baseUrl: String): String {
-        // миграция: старый асинхронный URL упирался в rate limit — переходим на синхронный
-        var url = baseUrl.ifBlank { YANDEX_SEARCH_URL }
-        if (url.contains("searchAsync")) url = YANDEX_SEARCH_URL
-        val body = JSONObject()
-            .put("query", JSONObject().put("queryText", q).put("searchType", "SEARCH_TYPE_RU").put("page", "0"))
-            .toString()
-        var attempt = 0
-        while (attempt < 3) {
-            attempt++
-            val respText = try {
-                withContext(Dispatchers.IO) {
-                    client.newCall(
-                        Request.Builder()
-                            .url(url)
-                            .header("Authorization", "Api-Key $apiKey")
-                            .header("Content-Type", "application/json")
-                            .post(body.toRequestBody("application/json".toMediaType()))
-                            .build()
-                    ).execute().use { r -> r.body?.string() ?: "" }
-                }
-            } catch (e: Exception) {
-                return "Поиск Яндекс не удался: ${e.message}"
-            }
-            val obj = try { JSONObject(respText) } catch (e: Exception) { null }
-            if (obj != null && obj.optInt("code") == 8) {
-                // rate limit — пауза и повтор
-                delay(3000L * attempt)
-                continue
-            }
-            val raw = obj?.optString("rawData") ?: ""
-            if (raw.isEmpty()) return "Поиск Яндекс не дал данных (пустой rawData)."
-            val xml = try {
-                String(android.util.Base64.decode(raw, android.util.Base64.DEFAULT), Charsets.UTF_8)
-            } catch (e: Exception) {
-                return "Поиск Яндекс не удался: не удалось декодировать ответ."
-            }
-            return YandexSearch.formatResults(xml, q)
-        }
-        return "Поиск Яндекс не удался: лимит запросов исчерпан (rate limit)."
-    }
+    /** Все настроенные провайдеры: Yandex v2, DeepSeek Basic и Advanced; DDG не используется. */
+    private suspend fun webSearchData(q: String, onEngine: (String) -> Unit = {}): String =
+        SearchEngine.search(
+            this,
+            getSharedPreferences(Prefs.NAME, MODE_PRIVATE),
+            q,
+            client,
+            onEngine
+        )
 
     // ─── Оповещения Walter: создание/настройка промптом (всё текстом в чате) ───
 
@@ -5813,7 +5766,7 @@ private fun ToolSettingsBlock(cardActions: CardActions) {
     data class Group(val title: String, val tools: String, val hint: String, val representative: String)
     val groups = listOf(
         Group("Веб-поиск", "web_search · route_info",
-            "Ключ и URL Яндекс Поиска. Без ключа работает только DuckDuckGo. Маршруты (route_info) — платный сервис Яндекса.", "web_search"),
+            "Yandex Cloud Search API v2, DeepSeek Basic и DeepSeek Advanced; вызываются все настроенные провайдеры. Маршруты (route_info) — платный сервис Яндекса.", "web_search"),
         Group("Геокодер и расстояние", "geocode · reverse_geocode · distance",
             "Ключ и URL Яндекс Геокодера: адрес → координаты и обратно, расстояние по прямой.", "geocode"),
         Group("Почта (IMAP + SMTP)", "read_mail · mail_download · mail_send",
