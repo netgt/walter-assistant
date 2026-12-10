@@ -47,7 +47,8 @@ data class Msg(
     val bubblePrompt: String = "", // запрос плана для бабла/повтора
     val toolsChain: List<String> = emptyList(), // цепочка инструментов плашки (вне текста)
     val planInput: Boolean = false, // шаг ждёт инструкции пользователя, а не простое подтверждение
-    val planInputText: String = "" // инструкции, введённые пользователем для выполняемого шага
+    val planInputText: String = "", // инструкции, введённые пользователем для выполняемого шага
+    val reasoning: String = "" // streaming reasoning_content, сворачиваемый блок в UI
 )
 
 /** Разобранный интент из ответа модели. */

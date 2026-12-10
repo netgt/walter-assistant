@@ -105,7 +105,7 @@ class ToolSettingsTest {
     @Test
     fun editableFieldsHaveEditKeys() {
         val byId = build().associateBy { it.name }
-        assertEquals("search.key", byId["web_search"]!!.settings.first { it.label == "Ключ Яндекса" }.editKey)
+        assertEquals("search.key", byId["web_search"]!!.settings.first { it.label == "Yandex Search Key" }.editKey)
         assertTrue(byId["web_search"]!!.settings.any { it.label == "Движки" && it.value.contains("DeepSeek Basic") })
         assertEquals("geo.key", byId["geocode"]!!.settings.first { it.label == "Ключ геокодера" }.editKey)
         assertEquals("oauth", byId["disk_publish"]!!.settings.first { it.label == "OAuth-токен" }.editKey)
