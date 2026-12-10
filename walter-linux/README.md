@@ -4,6 +4,14 @@
 
 ## Статус
 
+v0.30.4:
+
+- исправлено перекрытие страницы WebKit toolbar, включая `position:absolute` и `position:fixed` контент;
+- toolbar вынесен из body в `documentElement`; body сдвигается через `transform: translateY(44px)`, поэтому fixed-потомки тоже учитывают панель;
+- пустая `about:blank` панель находится ровно у верхней границы, без body/html margin;
+- fixture подтверждает видимость TOP MARKER и FIXED MARKER ниже toolbar; blank screenshot подтверждён;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.30.3:
 
 - WebKit toolbar получил кнопку «Обновить» через `location.reload()`;

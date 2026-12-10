@@ -218,14 +218,17 @@ const BROWSER_CHROME_SCRIPT: &str = r#"
     const style = document.createElement('style');
     style.id = 'walter-browser-toolbar-style';
     style.textContent = `
-      #walter-browser-toolbar{position:sticky;z-index:2147483647;top:0;left:0;right:0;width:100vw;max-width:100vw;margin-left:calc(50% - 50vw);height:44px;display:flex;align-items:center;gap:6px;padding:6px 10px;box-sizing:border-box;background:rgba(248,249,251,.98);border-bottom:1px solid #dfe2e7;font-family:system-ui,-apple-system,sans-serif;color:#20242a}
+      #walter-browser-toolbar{position:fixed;z-index:2147483647;top:0;left:0;right:0;width:100vw;max-width:100vw;height:44px;display:flex;align-items:center;gap:6px;padding:6px 10px;box-sizing:border-box;background:rgba(248,249,251,.98);border-bottom:1px solid #dfe2e7;font-family:system-ui,-apple-system,sans-serif;color:#20242a}
       #walter-browser-toolbar button{width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:#30353b;font-size:19px;line-height:30px;padding:0;cursor:pointer}
       #walter-browser-toolbar button:hover{background:#e6eaf0}
       #walter-address-form{display:flex;flex:1;height:32px;margin:0}
       #walter-address{width:100%;height:32px;box-sizing:border-box;border:1px solid #d5dae2;border-radius:16px;background:#fff;color:#1f2328;padding:0 14px;font:13px system-ui,-apple-system,sans-serif;outline:none}
       #walter-address:focus{border-color:#7aa7e8;box-shadow:0 0 0 2px rgba(65,118,230,.12)}`;
-    document.body.prepend(toolbar);
-    document.body.appendChild(style);
+    document.documentElement.appendChild(toolbar);
+    document.documentElement.appendChild(style);
+    document.documentElement.style.removeProperty('margin-top');
+    document.body.style.setProperty('margin-top', '0', 'important');
+    document.body.style.setProperty('transform', 'translateY(44px)', 'important');
     document.body.style.removeProperty('padding-top');
     document.getElementById('walter-back').addEventListener('click', () => history.back());
     document.getElementById('walter-forward').addEventListener('click', () => history.forward());
@@ -300,9 +303,10 @@ mod tests {
     }
 
     #[test]
-    fn browser_home_is_blank_and_toolbar_stays_in_document_flow() {
+    fn browser_home_is_blank_and_toolbar_reserves_top_space() {
         assert_eq!(BROWSER_HOME_URL, "about:blank");
-        assert!(BROWSER_CHROME_SCRIPT.contains("position:sticky"));
+        assert!(BROWSER_CHROME_SCRIPT.contains("position:fixed"));
+        assert!(BROWSER_CHROME_SCRIPT.contains("translateY(44px)"));
         assert!(!BROWSER_CHROME_SCRIPT.contains("setProperty('padding-top'"));
     }
 }
