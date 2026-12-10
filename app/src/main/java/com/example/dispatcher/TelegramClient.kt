@@ -316,7 +316,12 @@ object TelegramClient {
         } else {
             // Таймаут — НЕ успешная отправка. Проверяем фактическое состояние сообщения.
             waiter.await()
-            confirmedMessage(runCatching { td.send(TdApi.GetMessage(sent.chatId, sent.id)) }.getOrNull())
+            val acknowledged = waiter.await()
+            if (acknowledged != null) {
+                acknowledged
+            } else {
+                confirmedMessage(runCatching { td.send(TdApi.GetMessage(sent.chatId, sent.id)) }.getOrNull())
+            }
         }
     }
 

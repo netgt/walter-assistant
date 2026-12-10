@@ -42,7 +42,8 @@ object TelegramWebProxyLink {
         }
         val server = query["server"]?.trim().orEmpty()
         require(Regex("^[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$").matches(server)) { "Нужен домен proxy-сервера" }
-        val port = query["port"]?.toIntOrNull() ?: error("В ссылке нет корректного port")
+        val port = query["port"]?.toIntOrNull()
+            ?: if (kind == TelegramWebProxyConfig.Kind.WEB) 443 else error("В ссылке нет корректного port")
         require(port in 1..65535) { "Некорректный порт" }
         val secret = query["secret"]?.trim()?.lowercase().orEmpty()
         val bare = if (secret.startsWith("dd")) secret.removePrefix("dd") else secret
