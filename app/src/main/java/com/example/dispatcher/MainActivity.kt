@@ -2309,8 +2309,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             "sms" -> openApp("Сообщения")
                             "mail" -> {
                                 val pkg = e.pkg.orEmpty()
-                                val opened = if (pkg.isNotBlank()) runCatching {
-                                    val launch = packageManager.getLaunchIntentForPackage(pkg)
+                                val targetPkg = if (pkg.equals("com.google.android.gm", true) || e.source.contains("gmail", true)) {
+                                    "com.google.android.gm"
+                                } else pkg
+                                val opened = if (targetPkg.isNotBlank()) runCatching {
+                                    val launch = packageManager.getLaunchIntentForPackage(targetPkg)
                                     if (launch != null) {
                                         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                         startActivity(launch)
@@ -2327,10 +2330,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             else -> {
                                 val pkg = e.pkg.orEmpty()
                                 val mailPush = pkg.contains("mail", true) || pkg.contains("gmail", true) ||
-                                    e.source.contains("почта", true) || e.source.contains("mail", true)
+                                    e.source.contains("почта", true) || e.source.contains("mail", true) ||
+                                    e.source.contains("gmail", true)
                                 if (mailPush) {
-                                    val opened = if (pkg.isNotBlank()) runCatching {
-                                        val launch = packageManager.getLaunchIntentForPackage(pkg)
+                                    val targetPkg = if (pkg.contains("gmail", true) || e.source.contains("gmail", true)) {
+                                        "com.google.android.gm"
+                                    } else pkg
+                                    val opened = if (targetPkg.isNotBlank()) runCatching {
+                                        val launch = packageManager.getLaunchIntentForPackage(targetPkg)
                                         if (launch != null) {
                                             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                             startActivity(launch)
@@ -3312,6 +3319,7 @@ $mem
         messages: JSONArray,
         key: String,
         onReasoning: (String) -> Unit = {},
+        onWaiting: (String) -> Unit = {},
         onDelta: (String) -> Unit
     ): String {
         if (key.isBlank()) return "ERR::Сначала добавь ключ DeepSeek API («+» → «Настройки»)"
@@ -3330,6 +3338,7 @@ $mem
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
 
+        val connectStarted = System.currentTimeMillis()
         return CancellableHttp.withCall(client, request) { call ->
             val resp = try {
                 withContext(Dispatchers.IO) { call.execute() }
@@ -3341,6 +3350,8 @@ $mem
                 return@withCall "ERR_RETRY::Сеть: ${e.message}"
             }
 
+            DebugLog.log("model-connect", "HTTP ${resp.code} connect_ms=${System.currentTimeMillis() - connectStarted}")
+            if (resp.isSuccessful) withContext(Dispatchers.Main) { onWaiting("Жду ответ модели…") }
             if (!resp.isSuccessful) {
                 val err = try { resp.body?.string()?.take(300) ?: "" } catch (e: Exception) { "" }
                 resp.close()
@@ -3354,6 +3365,13 @@ $mem
             val reasoningBuf = StringBuilder()
             var lastUi = 0L
             var lastReasoningUi = 0L
+            var firstTokenLogged = false
+            fun markFirstToken() {
+                if (!firstTokenLogged) {
+                    firstTokenLogged = true
+                    DebugLog.log("model-first-token", "after_connect_ms=${System.currentTimeMillis() - connectStarted}")
+                }
+            }
             suspend fun flushUi(force: Boolean = false) {
                 val now = System.currentTimeMillis()
                 if ((force || now - lastUi >= 40) && uiBuf.isNotEmpty()) {
@@ -3389,11 +3407,13 @@ $mem
                                 val reasoning = listOf("reasoning_content", "reasoning", "thinking")
                                     .firstNotNullOfOrNull { key -> deltaObject?.optString(key)?.takeIf { it.isNotBlank() } }.orEmpty()
                                 if (reasoning.isNotEmpty()) {
+                                    markFirstToken()
                                     reasoningBuf.append(reasoning)
                                     flushReasoning()
                                 }
                                 val delta = deltaObject?.let { ModelSettings.contentText(it) }.orEmpty()
                                 if (delta.isNotEmpty()) {
+                                    markFirstToken()
                                     sb.append(delta)
                                     uiBuf.append(delta)
                                     flushUi()
@@ -3588,8 +3608,8 @@ $mem
             while (attempt < 3) {
                 attempt++
                 currentCoroutineContext().ensureActive()
-                onStatus(if (attempt > 1) "Модель не ответила — повторяю (попытка $attempt)…" else initialStatus)
-                val c = callModelStream(msgs, key, onReasoning) { batch ->
+                onStatus(if (attempt > 1) "Модель не ответила — повторяю (попытка $attempt)…" else "Подключаюсь к модели…")
+                val c = callModelStream(msgs, key, onReasoning, { status -> onStatus(status) }) { batch ->
                     buf.append(batch)
                     if (!inReply) {
                         val am = ACTION_PATTERN.find(buf)
