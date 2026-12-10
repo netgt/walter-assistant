@@ -50,15 +50,15 @@ object ToolSettings {
         fun settingsFor(id: String): List<ToolSetting> = when (id) {
             "web_search" -> listOf(
                 ToolSetting("Движки", "Yandex + DeepSeek Basic + DeepSeek Advanced (все настроенные)"),
-                ToolSetting("Ключ Яндекса", yandexKey.ifBlank { "(не задан)" }, "search.key"),
-                ToolSetting("URL Яндекс v2", SearchProviders.normalizeYandexUrl(yandexUrl), "search.url"),
-                ToolSetting("Basic URL", deepseekBasicUrl.ifBlank { SearchProviders.BASIC_DEFAULT }, "search.basic.url"),
-                ToolSetting("Basic ключ", deepseekBasicKey.ifBlank { "(fallback к Advanced/общему)" }, "search.basic.key"),
-                ToolSetting("Basic count", deepseekBasicCount.toString(), "search.basic.count"),
-                ToolSetting("Advanced URL", deepseekSearchUrl.ifBlank { SearchProviders.ADVANCED_DEFAULT }, "search.deepseek.url"),
-                ToolSetting("Advanced ключ", deepseekSearchKey.ifBlank { "(fallback к общему API)" }, "search.deepseek.key"),
-                ToolSetting("Advanced model", deepseekSearchModel.ifBlank { "deepseek-v4-flash" }, "search.deepseek.model"),
-                ToolSetting("Advanced max uses", deepseekSearchMaxUses.toString(), "search.deepseek.max_uses")
+                ToolSetting("Yandex Search Key", yandexKey.ifBlank { "(не задан)" }, "search.key"),
+                ToolSetting("Yandex Search URL", SearchProviders.normalizeYandexUrl(yandexUrl), "search.url"),
+                ToolSetting("Deepseek Search Basic URL", deepseekBasicUrl.ifBlank { SearchProviders.BASIC_DEFAULT }, "search.basic.url"),
+                ToolSetting("Deepseek Search Basic Key", deepseekBasicKey.ifBlank { "(fallback к Advanced/общему)" }, "search.basic.key"),
+                ToolSetting("Deepseek Search Basic Count", deepseekBasicCount.toString(), "search.basic.count"),
+                ToolSetting("Deepseek Search Advanced URL", deepseekSearchUrl.ifBlank { SearchProviders.ADVANCED_DEFAULT }, "search.deepseek.url"),
+                ToolSetting("Deepseek Search Advanced Key", deepseekSearchKey.ifBlank { "(fallback к общему API)" }, "search.deepseek.key"),
+                ToolSetting("Deepseek Search Advanced Uses", deepseekSearchMaxUses.toString(), "search.deepseek.max_uses"),
+                ToolSetting("Deepseek Search Advanced Model", deepseekSearchModel.ifBlank { "deepseek-v4-flash" }, "search.deepseek.model")
             )
             "geocode", "reverse_geocode", "distance" -> listOf(
                 ToolSetting("Ключ геокодера", geoKey.ifBlank { "(не задан)" }, "geo.key"),

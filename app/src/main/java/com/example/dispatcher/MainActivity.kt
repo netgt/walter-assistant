@@ -649,7 +649,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     return this
                 }
                 fun stopRunningTasks() {
+                    CancellableHttp.cancelFor(runningJobs.values.toList())
                     runningJobs.values.toList().forEach { it.cancel() }
+                    runningJobs.clear() // Send возвращается сразу, не ожидая завершение blocking HTTP.
                     activeTasks = emptyList()
                     isStreaming = false
                 }
@@ -1184,14 +1186,21 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 initialStatus = initialStatus,
                                 onStatus = { st ->
                                     val curList = threads[key] ?: return@threadRouter
-                                    threads = threads + (key to (curList.dropLast(1) + Msg(false, st)))
+                                    val last = curList.lastOrNull() ?: return@threadRouter
+                                    threads = threads + (key to (curList.dropLast(1) + last.copy(text = st)))
                                     activeTasks = activeTasks.map { if (it.threadKey == key) it.copy(label = st) else it }
                                     streamTick++
                                 },
                                 onDelta = { d ->
                                     val curList = threads[key] ?: return@threadRouter
-                                    val last = curList.lastOrNull()?.text ?: ""
-                                    threads = threads + (key to (curList.dropLast(1) + Msg(false, last + d)))
+                                    val lastMessage = curList.lastOrNull() ?: return@threadRouter
+                                    threads = threads + (key to (curList.dropLast(1) + lastMessage.copy(text = lastMessage.text + d)))
+                                    streamTick++
+                                },
+                                onReasoning = { d ->
+                                    val curList = threads[key] ?: return@threadRouter
+                                    val lastMessage = curList.lastOrNull() ?: return@threadRouter
+                                    threads = threads + (key to (curList.dropLast(1) + lastMessage.copy(reasoning = lastMessage.reasoning + d)))
                                     streamTick++
                                 },
                                 onFiles = { replyFiles = it },
@@ -1225,7 +1234,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 return@launch
                             }
                             val cardEvents = if (showCards && usedTools.any { it in EVENT_LIST_ACTIONS }) replyEvents else emptyList()
-                            val finalList = (threads[key] ?: withUser).dropLast(1) + Msg(false, reply, files = resultFiles, events = cardEvents)
+                            val finalCurrent = (threads[key] ?: withUser).lastOrNull() ?: Msg(false, "")
+                            val finalList = (threads[key] ?: withUser).dropLast(1) + finalCurrent.copy(
+                                text = reply,
+                                files = resultFiles,
+                                events = cardEvents,
+                                toolsChain = usedTools.filter { it != "chat" }
+                            )
                             threads = threads + (key to finalList)
                             saveThread(prefs, key, finalList)
                             rememberText("agent", reply, key)
@@ -1872,7 +1887,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             var pendingTool: String? = null
                             fun paintLine() {
                                 val body = if (replySoFar.isBlank()) lastStatus else replySoFar
-                                messages[curIdx] = Msg(false, body)
+                                messages[curIdx] = messages[curIdx].copy(text = body)
                                 streamTick++
                             }
                             val reply = router(
@@ -1886,6 +1901,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 onDelta = { d ->
                                     replySoFar += d
                                     paintLine()
+                                },
+                                onReasoning = { d ->
+                                    val current = messages[curIdx]
+                                    messages[curIdx] = current.copy(reasoning = current.reasoning + d)
+                                    streamTick++
                                 },
                                 onFiles = { replyFiles = it },
                                 onTools = { usedTools = it; planTools += it; paintLine() },
@@ -1960,7 +1980,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             val showCards = CardVisibility.shouldShow(q)
                             val resultFiles = if (usedTools.any { it in FILE_RESULT_ACTIONS } || (showCards && usedTools.any { it in LISTING_ACTIONS })) replyFiles else emptyList()
                             val cardEvents = if (showCards && usedTools.any { it in EVENT_LIST_ACTIONS }) replyEvents else emptyList()
-                            messages[curIdx] = Msg(false, reply, files = resultFiles, events = cardEvents)
+                            messages[curIdx] = messages[curIdx].copy(
+                                text = reply,
+                                files = resultFiles,
+                                events = cardEvents,
+                                toolsChain = usedTools.filter { it != "chat" }
+                            )
                             persist()
                             rememberText("agent", reply, "main")
                             alerts = AlertStore.load(prefs)
@@ -2299,7 +2324,24 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 }
                             }
                             "telegram" -> openApp("Telegram")
-                            else -> PushReply.open(e, ctx)
+                            else -> {
+                                val pkg = e.pkg.orEmpty()
+                                val mailPush = pkg.contains("mail", true) || pkg.contains("gmail", true) ||
+                                    e.source.contains("почта", true) || e.source.contains("mail", true)
+                                if (mailPush) {
+                                    val opened = if (pkg.isNotBlank()) runCatching {
+                                        val launch = packageManager.getLaunchIntentForPackage(pkg)
+                                        if (launch != null) {
+                                            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            startActivity(launch)
+                                            true
+                                        } else false
+                                    }.getOrDefault(false) else false
+                                    if (!opened) openApp(e.source)
+                                } else {
+                                    PushReply.open(e, ctx)
+                                }
+                            }
                         }
                     },
                     openDiskDir = { ref -> openDiskDirCard(ref) },
@@ -2777,6 +2819,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     // ─── Хранение ──────────────────────────────────────────
     private fun msgToJson(m: Msg): JSONObject {
         val o = JSONObject().put("u", m.fromUser).put("t", m.text)
+        if (m.reasoning.isNotBlank()) o.put("rs", m.reasoning)
         m.event?.let { e ->
             o.put("k", e.kind).put("s", e.source).put("ti", e.title)
                 .put("tx", e.text).put("at", e.at)
@@ -2888,7 +2931,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 if (tc == null) emptyList() else (0 until tc.length()).map { tc.optString(it) }.filter { it.isNotBlank() }
             }.getOrDefault(emptyList()),
             o.optBoolean("pIn", false),
-            o.optString("pTxt", "")
+            o.optString("pTxt", ""),
+            o.optString("rs", "")
         )
     }
 
@@ -3240,6 +3284,7 @@ $mem
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             return "ERR_RETRY::Сеть: ${e.message}"
         }
 
@@ -3266,6 +3311,7 @@ $mem
     private suspend fun callModelStream(
         messages: JSONArray,
         key: String,
+        onReasoning: (String) -> Unit = {},
         onDelta: (String) -> Unit
     ): String {
         if (key.isBlank()) return "ERR::Сначала добавь ключ DeepSeek API («+» → «Настройки»)"
@@ -3290,6 +3336,7 @@ $mem
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 DebugLog.log("stream-net", e.message ?: "")
                 return@withCall "ERR_RETRY::Сеть: ${e.message}"
             }
@@ -3304,7 +3351,9 @@ $mem
 
             val sb = StringBuilder()
             val uiBuf = StringBuilder()
+            val reasoningBuf = StringBuilder()
             var lastUi = 0L
+            var lastReasoningUi = 0L
             suspend fun flushUi(force: Boolean = false) {
                 val now = System.currentTimeMillis()
                 if ((force || now - lastUi >= 40) && uiBuf.isNotEmpty()) {
@@ -3312,6 +3361,15 @@ $mem
                     uiBuf.setLength(0)
                     withContext(Dispatchers.Main) { onDelta(batch) }
                     lastUi = now
+                }
+            }
+            suspend fun flushReasoning(force: Boolean = false) {
+                val now = System.currentTimeMillis()
+                if ((force || now - lastReasoningUi >= 40) && reasoningBuf.isNotEmpty()) {
+                    val batch = reasoningBuf.toString()
+                    reasoningBuf.setLength(0)
+                    withContext(Dispatchers.Main) { onReasoning(batch) }
+                    lastReasoningUi = now
                 }
             }
             var ioError: java.io.IOException? = null
@@ -3326,8 +3384,15 @@ $mem
                             if (payload == "[DONE]") break
                             try {
                                 val obj = JSONObject(payload)
-                                val delta = obj.optJSONArray("choices")?.optJSONObject(0)
-                                    ?.optJSONObject("delta")?.let { ModelSettings.contentText(it) }.orEmpty()
+                                val deltaObject = obj.optJSONArray("choices")?.optJSONObject(0)
+                                    ?.optJSONObject("delta")
+                                val reasoning = listOf("reasoning_content", "reasoning", "thinking")
+                                    .firstNotNullOfOrNull { key -> deltaObject?.optString(key)?.takeIf { it.isNotBlank() } }.orEmpty()
+                                if (reasoning.isNotEmpty()) {
+                                    reasoningBuf.append(reasoning)
+                                    flushReasoning()
+                                }
+                                val delta = deltaObject?.let { ModelSettings.contentText(it) }.orEmpty()
                                 if (delta.isNotEmpty()) {
                                     sb.append(delta)
                                     uiBuf.append(delta)
@@ -3340,6 +3405,7 @@ $mem
                     }
                 }
                 flushUi(force = true)
+                flushReasoning(force = true)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: java.io.IOException) {
@@ -3376,11 +3442,13 @@ $mem
         initialStatus: String = "Думаю",
         onStatus: (String) -> Unit = {},
         onDelta: (String) -> Unit = {},
+        onReasoning: (String) -> Unit = {},
         onFiles: (List<FileRef>) -> Unit = {},
         onTools: (Set<String>) -> Unit = {},
         onEvents: (List<EventInfo>) -> Unit = {},
         onTool: (String) -> Unit = {}
     ): String {
+        val reasoningCallback = onReasoning
         if (key.isBlank()) return "Сначала добавь ключ DeepSeek API («+» → «Настройки»)"
         planMode = PlanFlow.isPlan(q)
         planQ = q
@@ -3406,7 +3474,7 @@ $mem
         val toolsUsed = mutableSetOf<String>()
         val collectedEvents = mutableListOf<EventInfo>()
         try {
-            return runLoopInternal(msgs, q, key, initialStatus, onStatus, onDelta, collected, toolsUsed, collectedEvents, onTool)
+            return runLoopInternal(msgs, q, key, initialStatus, onStatus, onDelta, reasoningCallback, collected, toolsUsed, collectedEvents, onTool)
         } finally {
             confirmMsgs = msgs // история цикла — для продолжения после ask_confirm
             onFiles(collected.distinctBy { it.path })
@@ -3438,6 +3506,7 @@ $mem
         planActionStart: Int = planDone * 2,
         onStatus: (String) -> Unit = {},
         onDelta: (String) -> Unit = {},
+        onReasoning: (String) -> Unit = {},
         onFiles: (List<FileRef>) -> Unit = {},
         onTools: (Set<String>) -> Unit = {},
         onEvents: (List<EventInfo>) -> Unit = {},
@@ -3481,7 +3550,7 @@ $mem
         }
         try {
             return runLoopInternal(
-                msgs, q, key, "Думаю", onStatus, onDelta, collected, toolsUsed,
+                msgs, q, key, "Думаю", onStatus, onDelta, onReasoning, collected, toolsUsed,
                 collectedEvents, onTool, biometricConfirmed && !replayExecuted
             )
         } finally {
@@ -3498,6 +3567,7 @@ $mem
         initialStatus: String,
         onStatus: (String) -> Unit,
         onDelta: (String) -> Unit,
+        onReasoning: (String) -> Unit,
         collected: MutableList<FileRef>,
         toolsUsed: MutableSet<String>,
         collectedEvents: MutableList<EventInfo>,
@@ -3519,7 +3589,7 @@ $mem
                 attempt++
                 currentCoroutineContext().ensureActive()
                 onStatus(if (attempt > 1) "Модель не ответила — повторяю (попытка $attempt)…" else initialStatus)
-                val c = callModelStream(msgs, key) { batch ->
+                val c = callModelStream(msgs, key, onReasoning) { batch ->
                     buf.append(batch)
                     if (!inReply) {
                         val am = ACTION_PATTERN.find(buf)
@@ -3807,21 +3877,23 @@ $mem
         q: String, key: String, history: List<Msg>, mem: String, extra: String = "",
         initialStatus: String = "Думаю",
         onStatus: (String) -> Unit = {}, onDelta: (String) -> Unit = {},
+        onReasoning: (String) -> Unit = {},
         onFiles: (List<FileRef>) -> Unit = {},
         onTools: (Set<String>) -> Unit = {},
         onEvents: (List<EventInfo>) -> Unit = {},
         onTool: (String) -> Unit = {}
-    ): String = runLoop(mainSystem(mem) + extra, history, q, key, initialStatus, onStatus, onDelta, onFiles, onTools, onEvents, onTool)
+    ): String = runLoop(mainSystem(mem) + extra, history, q, key, initialStatus, onStatus, onDelta, onReasoning, onFiles, onTools, onEvents, onTool)
 
     suspend fun threadRouter(
         ev: EventInfo, q: String, key: String, history: List<Msg>, mem: String, extra: String = "",
         initialStatus: String = "Думаю",
         onStatus: (String) -> Unit = {}, onDelta: (String) -> Unit = {},
+        onReasoning: (String) -> Unit = {},
         onFiles: (List<FileRef>) -> Unit = {},
         onTools: (Set<String>) -> Unit = {},
         onEvents: (List<EventInfo>) -> Unit = {},
         onTool: (String) -> Unit = {}
-    ): String = runLoop(threadSystem(ev, mem) + extra, history, q, key, initialStatus, onStatus, onDelta, onFiles, onTools, onEvents, onTool)
+    ): String = runLoop(threadSystem(ev, mem) + extra, history, q, key, initialStatus, onStatus, onDelta, onReasoning, onFiles, onTools, onEvents, onTool)
 
     // ─── Действия ───────────────────────────────────────────
     private fun installedApps(): List<String> =
@@ -5418,6 +5490,36 @@ private fun MessageRow(
                 }
                 if (tools1.isNotEmpty() && streaming) ToolsChip(tools1)
             }
+            if (m.reasoning.isNotBlank()) {
+                var reasoningExpanded by remember { mutableStateOf(streaming) }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DsSoftBg)
+                        .clickable { reasoningExpanded = !reasoningExpanded }
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        if (reasoningExpanded) "Думаю ▾" else "Думаю ▸",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DsBlue
+                    )
+                    if (reasoningExpanded) {
+                        Spacer(Modifier.height(6.dp))
+                        SelectionContainer {
+                            Text(
+                                m.reasoning,
+                                fontSize = 12.sp,
+                                color = DsHint,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                }
+            }
             if (tools1.isNotEmpty() && !streaming) {
                 Row(
                     Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -5820,8 +5922,29 @@ private fun ToolSettingsBlock(cardActions: CardActions) {
                         Spacer(Modifier.height(8.dp))
                         TelegramAuthBlock()
                     } else {
+                    var previousSection = ""
                     editable.forEach { st ->
                         val ek = st.editKey ?: return@forEach
+                        val section = when {
+                            ek == "search.key" || ek == "search.url" -> "Yandex Search"
+                            ek.startsWith("search.basic.") -> "Deepseek Search Basic"
+                            ek.startsWith("search.deepseek.") -> "Deepseek Search Advanced"
+                            else -> Regex("^(mail|caldav|disk)\\.(\\d+)").find(ek)?.let {
+                                "Аккаунт ${(it.groupValues[2].toIntOrNull() ?: 0) + 1}"
+                            }.orEmpty()
+                        }
+                        if (section.isNotBlank() && section != previousSection) {
+                            if (previousSection.isNotBlank()) {
+                                HorizontalDivider(Modifier.padding(vertical = 10.dp), color = DsBorder)
+                            }
+                            Box(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                    .background(DsSoftBg).padding(horizontal = 9.dp, vertical = 7.dp)
+                            ) {
+                                Text(section, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DsBlue)
+                            }
+                            previousSection = section
+                        }
                         Spacer(Modifier.height(6.dp))
                         if (editKey == ek && expandedName == g.title) {
                             Column {
@@ -6661,7 +6784,10 @@ private fun PushVisibilityBlock() {
             Text("Выбрано: ${allowed.size}", fontSize = 11.sp, color = DsHint, fontFamily = Mono)
             val filtered = apps.filter {
                 query.isBlank() || it.first.contains(query, true) || it.second.contains(query, true)
-            }
+            }.sortedWith(
+                compareByDescending<Pair<String, String>> { it.second in allowed }
+                    .thenBy { it.first.lowercase() }
+            )
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
                 itemsIndexed(filtered) { _, item ->
                     val (label, pkg) = item
