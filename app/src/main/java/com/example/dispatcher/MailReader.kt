@@ -19,7 +19,13 @@ object MailReader {
                 res.fold(
                     onSuccess = { items ->
                         cardEvents += items.map { m ->
-                            EventInfo("mail", m.from, m.subject, m.body.take(400), m.at)
+                            // source — отправитель, а не приложение. Пакет определяется аккаунтом.
+                            val pkg = when {
+                                acc.host.contains("gmail", true) || acc.user.contains("gmail", true) -> "com.google.android.gm"
+                                acc.host.contains("yandex", true) || acc.user.contains("yandex", true) -> "ru.yandex.mail"
+                                else -> null
+                            }
+                            EventInfo("mail", m.from, m.subject, m.body.take(400), m.at, pkg = pkg)
                         }
                         "### ${acc.user} (${acc.host})\n" + MailStore.formatItems(items)
                     },

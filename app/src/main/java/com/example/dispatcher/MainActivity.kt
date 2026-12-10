@@ -2325,6 +2325,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                     if (source.isNotBlank()) openApp(source)
                                     else openApp(if (e.source.contains("gmail", true)) "Gmail" else "Почта")
                                 }
+                                DebugLog.log("mail-open", "target=$targetPkg opened=$opened")
                             }
                             "telegram" -> openApp("Telegram")
                             else -> {
