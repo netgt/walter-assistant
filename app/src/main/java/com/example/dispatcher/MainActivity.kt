@@ -6797,7 +6797,7 @@ private fun TelegramAuthBlock() {
             Text(state.message, fontSize = 11.sp, color = DsHint, fontFamily = Mono, lineHeight = 16.sp)
         }
         Spacer(Modifier.height(12.dp))
-        Text("Web proxy Telegram", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DsText)
+        Text("Proxy Telegram (web / MTProto)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DsText)
         Spacer(Modifier.height(4.dp))
         OutlinedTextField(
             value = proxyInput,

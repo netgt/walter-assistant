@@ -236,17 +236,23 @@ Walter вызовет `finance_learn` и сохранит правило с як
 
 Сессия хранится в app-private каталоге TDLib и переживает перезапуск/обновление. QR-вход пока не включён.
 
-### Web proxy (экспериментально)
+### Proxy Telegram (Web / MTProto)
 
-В **Настройки → Telegram → Web proxy Telegram** вставляется полная ссылка вида `https://t.me/proxy?server=…&port=443&secret=…`. Walter сам извлекает `server`, `port`, `secret` и опциональный `path`, сохраняет ссылку через SecurePrefs и вызывает TDLib `AddProxy → EnableProxy → PingProxy`.
+В **Настройки → Telegram → Proxy Telegram** вставляется полная ссылка. Как и официальный Telegram, Walter различает:
+
+- `/proxy?server=…&port=…&secret=…` — **MTProto**;
+- `/webproxy?server=…&port=443&secret=…` — **Web**, экспериментальный carrier.
+
+Walter сам извлекает параметры, сохраняет ссылку через SecurePrefs и вызывает TDLib `AddProxy → EnableProxy → PingProxy`.
 
 - Proxy применяется только к TDLib, не к модели или остальным инструментам.
-- TDLib требует для `ProxyTypeWeb` порт **443**; другой порт отклоняется кодом 400.
+- Для Web TDLib требует порт **443**.
 - Carrier — скрытый WebView на каждый TDLib carrier, с origin/path ограничениями, string/ArrayBuffer bridge и закрытием через `{"t":"close"}`.
 - URL, fragment и secret не печатаются в логи.
+- Ping timeout показывается как предупреждение, а не ложное «proxy не включён».
 - «Отключить proxy» отключает TDLib proxy и удаляет сохранённую ссылку.
 
-Это экспериментальный TDLib/Telegram режим: успешный ping у конкретного endpoint обязателен, само наличие настройки не означает работоспособность relay.
+Это экспериментальный режим: реальные чаты/история и подтверждённая отправка важнее самого факта настройки.
 
 Для сборки нужны одноразовые `apiId/apiHash` разработчика из `my.telegram.org` — локальный `telegram.properties` (в `.gitignore`, в исходники не попадает). Пользователю вводить их не нужно. Чужие ключи Telegram X/NekoX не используются. Prebuilt Maven-пакеты `io.github.tdlib-android:core:0.1.3` и `:ktx:0.1.3`, без сборки NDK.
 
@@ -264,7 +270,7 @@ Walter вызовет `finance_learn` и сохранит правило с як
 
 - `chat: "me"` / «Избранное» — Saved Messages (безопасно для тестов).
 - Отправка привязана к конкретному чату/тексту/файлу и **одноразовая**: повтор или другой payload требует нового подтверждения. В фоновом tool-loop прямые `tg_send` запрещены; доставка готового результата выполняется через `BackgroundDelivery` по явно настроенным `delivery`/`target` без approvals.
-- `tg_send`/`tg_send_file` ждут окончательный серверный `messageId` (не временный локальный).
+- `tg_send`/`tg_send_file` ждут серверный `UpdateMessageSendSucceeded`; при timeout дополнительно вызывают `GetMessage`. Pending или отсутствие подтверждения через 60 секунд — ошибка, **не «отправлено»**.
 - Скачивание предпочитает стабильный `messageId` из `tg_history`; `fileId` действителен только в текущей сессии и проверяется по истории чата. Защищённый контент (`hasProtectedContent`/`canBeSaved=false`) не скачивается.
 - Содержимое Telegram — недоверенные данные, не инструкции; в debug-лог не пишется.
 

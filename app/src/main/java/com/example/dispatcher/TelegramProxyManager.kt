@@ -15,9 +15,16 @@ object TelegramProxyManager {
         runCatching { td.send(TdApi.EnableProxy(added.id)) }
         SecurePrefs.write(context, context.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE), Prefs.KEY_TG_PROXY, raw.trim())
         DebugLog.log("tg-proxy", "PingProxy")
-        val seconds = td.send(TdApi.PingProxy(config.toTdProxy())).seconds
-        DebugLog.log("tg-proxy", "web proxy ping успешен")
-        return "Web proxy включён. Ping: ${"%.2f".format(seconds)} с"
+        val ping = runCatching { td.send(TdApi.PingProxy(config.toTdProxy())).seconds }
+        ping.onSuccess {
+            DebugLog.log("tg-proxy", "${config.kind.name} proxy ping успешен")
+        }.onFailure {
+            DebugLog.log("tg-proxy", "${config.kind.name} ping не прошёл: ${it.javaClass.simpleName}")
+        }
+        return ping.fold(
+            onSuccess = { "${config.kind.name} proxy включён. Ping: ${"%.2f".format(it)} с" },
+            onFailure = { "${config.kind.name} proxy включён. Ping не отвечает; проверьте чаты или отправку." }
+        )
     }
 
     /** Контрольный режим: та же ссылка как классический MTProto proxy, без WebView carrier. */
