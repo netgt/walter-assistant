@@ -288,6 +288,14 @@ object TelegramClient {
         }
     }
 
+    internal fun confirmedMessage(message: TdApi.Message?): TdApi.Message {
+        requireNotNull(message) { "Telegram не подтвердил отправку за 60 с" }
+        check(message.sendingState !is TdApi.MessageSendingStatePending) {
+            "Telegram не подтвердил отправку за 60 с"
+        }
+        return message
+    }
+
     private suspend fun sendContent(
         td: TdClient,
         chat: TdApi.Chat,
@@ -306,7 +314,9 @@ object TelegramClient {
             waiter.cancel()
             sent
         } else {
-            waiter.await() ?: sent
+            // Таймаут — НЕ успешная отправка. Проверяем фактическое состояние сообщения.
+            waiter.await()
+            confirmedMessage(runCatching { td.send(TdApi.GetMessage(sent.chatId, sent.id)) }.getOrNull())
         }
     }
 

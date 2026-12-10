@@ -13,6 +13,13 @@ class TelegramWebProxyLinkTest {
         assertEquals("proxy.example.com", cfg.server)
         assertEquals(443, cfg.port)
         assertEquals("relay", cfg.path)
+        assertTrue(cfg.toTdProxy().type is org.drinkless.tdlib.TdApi.ProxyTypeMtproto)
+    }
+
+    @Test
+    fun parsesWebProxyLink() {
+        val cfg = TelegramWebProxyLink.parse("https://t.me/webproxy?server=proxy.example.com&port=443&secret=$secret&path=relay")
+        assertEquals("relay", cfg.path)
         assertTrue(cfg.toTdProxy().type is org.drinkless.tdlib.TdApi.ProxyTypeWeb)
     }
 
