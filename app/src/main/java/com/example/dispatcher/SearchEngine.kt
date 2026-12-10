@@ -30,23 +30,28 @@ object SearchEngine {
             .ifBlank { advancedKey }
         val hits = mutableListOf<SearchHit>()
         val unavailable = mutableListOf<String>()
+        val searchStarted = System.currentTimeMillis()
+        DebugLog.log("search-start", "запуск провайдеров")
 
         val yandexKey = SecurePrefs.read(context, prefs, Prefs.KEY_YANDEX_KEY, "").trim()
         if (yandexKey.isBlank()) unavailable += "Yandex (нет ключа)"
         else {
             onEngine("Ищу в Яндексе…")
+            val stepStarted = System.currentTimeMillis()
             runCatching { yandex(query, yandexKey, prefs.getString(Prefs.KEY_YANDEX_URL, "").orEmpty(), client) }
                 .onSuccess {
                     DebugLog.log("search-provider", "Yandex results=${it.size}")
                     if (it.isEmpty()) unavailable += "Yandex (пустой результат)" else hits += it
                 }
                 .onFailure { unavailable += "Yandex (${it.message ?: it.javaClass.simpleName})" }
+            DebugLog.log("search-step", "Yandex elapsed_ms=${System.currentTimeMillis() - stepStarted}")
         }
 
         val basicUrl = prefs.getString(Prefs.KEY_DEEPSEEK_BASIC_URL, SearchProviders.BASIC_DEFAULT).orEmpty()
         if (basicKey.isBlank()) unavailable += "DeepSeek Basic (нет ключа)"
         else {
             onEngine("Ищу через DeepSeek Basic…")
+            val stepStarted = System.currentTimeMillis()
             val count = prefs.getInt(Prefs.KEY_DEEPSEEK_BASIC_COUNT, 10).coerceAtLeast(1)
             runCatching { basic(query, basicUrl, basicKey, count, client) }
                 .onSuccess {
@@ -54,12 +59,14 @@ object SearchEngine {
                     if (it.isEmpty()) unavailable += "DeepSeek Basic (пустой результат)" else hits += it
                 }
                 .onFailure { unavailable += "DeepSeek Basic (${it.message ?: it.javaClass.simpleName})" }
+            DebugLog.log("search-step", "DeepSeek Basic elapsed_ms=${System.currentTimeMillis() - stepStarted}")
         }
 
         val advancedUrl = prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_URL, SearchProviders.ADVANCED_DEFAULT).orEmpty()
         if (advancedKey.isBlank()) unavailable += "DeepSeek Advanced (нет ключа)"
         else {
             onEngine("Ищу через DeepSeek Advanced…")
+            val stepStarted = System.currentTimeMillis()
             val model = prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_MODEL, "deepseek-v4-flash").orEmpty()
                 .ifBlank { "deepseek-v4-flash" }
             val maxUses = prefs.getInt(Prefs.KEY_DEEPSEEK_SEARCH_MAX_USES, 5).coerceAtLeast(1)
@@ -69,6 +76,7 @@ object SearchEngine {
                     if (it.isEmpty()) unavailable += "DeepSeek Advanced (пустой результат)" else hits += it
                 }
                 .onFailure { unavailable += "DeepSeek Advanced (${it.message ?: it.javaClass.simpleName})" }
+            DebugLog.log("search-step", "DeepSeek Advanced elapsed_ms=${System.currentTimeMillis() - stepStarted}")
         }
 
         var merged = SearchProviders.merge(hits)
@@ -79,6 +87,7 @@ object SearchEngine {
                 .onFailure { unavailable += "Википедия (${it.message ?: it.javaClass.simpleName})" }
         }
         DebugLog.log("search-merge", "links=${merged.size} unavailable=${unavailable.size}")
+        DebugLog.log("search-total", "elapsed_ms=${System.currentTimeMillis() - searchStarted}")
         return SearchProviders.format(query, merged, unavailable)
     }
 
