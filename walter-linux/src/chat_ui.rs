@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use gtk4 as gtk;
 use gtk::prelude::*;
+use gtk::Box as GtkBox;
 
 use crate::chat_links::{self, LinkHandler};
 
@@ -420,6 +421,21 @@ impl Transcript {
 
     pub fn set_visible(&self, visible: bool) {
         self.container.set_visible(visible);
+    }
+
+    /// Переносит детей другого контейнера в начало без очистки текущей ленты.
+    /// Используется для lazy-prepend старых сообщений без мерцания.
+    pub fn prepend_container(&self, other: &GtkBox) {
+        let mut children = Vec::new();
+        let mut child = other.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            children.push(widget);
+        }
+        for widget in children.into_iter().rev() {
+            other.remove(&widget);
+            self.container.prepend(&widget);
+        }
     }
 
     /// Мгновенный шаг ожидания до первого reasoning/delta.

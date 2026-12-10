@@ -4,6 +4,14 @@
 
 ## Статус
 
+v0.30.2:
+
+- старая история подгружается порциями по 60 через GTK prepend, без clear/hide и мерцания;
+- `rendered_history_start` отслеживает границу: 996 → 936 → 876 при двух прокрутках, полная история не рендерится сразу;
+- scroll position восстанавливается по добавленной высоте;
+- startup использует быстрый локальный tail до первого present; идентичный backend snapshot не рендерится повторно, поэтому нет видимой перемотки;
+- regression tests snapshot comparison и scroll restore; integration screenshot первого кадра; Privacy audit и Release core/tools/cli/SHA256.
+
 v0.30.1:
 
 - initial 60 entries дополнены автоматической загрузкой старой истории при прокрутке вверх;
