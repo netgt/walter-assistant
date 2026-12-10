@@ -730,6 +730,9 @@ fn run_query_on_daemon(
                         at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
                     });
                 }
+                if text.starts_with("Поток модели прерван") {
+                    eprintln!("walterd: {conversation}: {text}");
+                }
                 let _ = send_live_scoped(&writer, &clients, shared, &conversation, UiEvent::Status(text));
             }
         };

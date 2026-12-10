@@ -57,7 +57,10 @@ pub async fn stream_chat_with_effort(
     on_reasoning: impl Fn(String) + Send + Sync + 'static,
 ) -> Result<String, String> {
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(180))
+        // SSE через proxy/VPN стабильнее по HTTP/1.1; таймауты раздельные:
+        // connect + ожидание каждого chunk, а не общий лимит на длинный ответ.
+        .http1_only()
+        .connect_timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| e.to_string())?;
     let mut body = serde_json::json!({
@@ -66,13 +69,13 @@ pub async fn stream_chat_with_effort(
         "stream": true
     });
     apply_reasoning_effort(&mut body, reasoning_effort);
-    let resp = client
-        .post(base_url)
-        .bearer_auth(key)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("сеть: {e}"))?;
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        client.post(base_url).bearer_auth(key).json(&body).send(),
+    )
+    .await
+    .map_err(|_| "сеть: таймаут ожидания HTTP-ответа 60 с".to_string())?
+    .map_err(|e| format!("сеть: {e}"))?;
     let status = resp.status();
     if !status.is_success() {
         let text = resp.text().await.map_err(|e| e.to_string())?;
@@ -82,7 +85,10 @@ pub async fn stream_chat_with_effort(
     let mut stream = resp.bytes_stream();
     // SSE разбираем по байтам: UTF-8 символ может быть разрезан между чанками.
     let mut buffer = Vec::<u8>::new();
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = tokio::time::timeout(std::time::Duration::from_secs(120), stream.next())
+        .await
+        .map_err(|_| "поток: таймаут ожидания данных 120 с".to_string())?
+    {
         let chunk = chunk.map_err(|e| format!("поток: {e}"))?;
         buffer.extend_from_slice(&chunk);
         while let Some(pos) = buffer.iter().position(|b| *b == b'\n') {
