@@ -4,6 +4,14 @@
 
 ## Статус
 
+v0.30.1:
+
+- initial 60 entries дополнены автоматической загрузкой старой истории при прокрутке вверх;
+- пользователю больше не нужна отдельная ссылка: при достижении верхней границы вся история подгружается из текущего snapshot без backend roundtrip;
+- позиция сохраняется через добавленную высоту; GTK layout пересчитывается после показа ленты, чтобы избежать `upper=0`;
+- переходы startup/рендера защищены от преждевременной автозагрузки;
+- integration: tail upper=9206 → full upper=126207, restored=117001, entries=1056; Privacy audit и Release core/tools/cli/SHA256.
+
 v0.30.0 — WebKit browser chrome, window controls и быстрый initial history:
 
 - браузер получил toolbar внутри WebKit DOM: назад, вперёд, стоп, домой и адресная строка с URL/search navigation; GTK-кнопки браузера не добавляются;

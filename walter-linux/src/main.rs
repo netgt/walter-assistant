@@ -180,6 +180,10 @@ fn restore_scroll(scrolled: &ScrolledWindow, snapshot: ScrollSnapshot) {
     }
 }
 
+fn restored_scroll_after_prepend(old_value: f64, old_upper: f64, new_upper: f64) -> f64 {
+    old_value + (new_upper - old_upper).max(0.0)
+}
+
 fn update_composer_height(entry: &gtk::TextView, scroll: &gtk::Viewport) {
     let buffer = entry.buffer();
     let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
@@ -523,10 +527,21 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     let busy_conversations: Rc<RefCell<std::collections::HashSet<String>>> = Rc::new(RefCell::new(Default::default()));
     let stream_raw = Rc::new(RefCell::new(String::new()));
     let follow_tail = Rc::new(Cell::new(true));
+    let current_full_history: Rc<RefCell<Vec<history::Entry>>> = Rc::new(RefCell::new(Vec::new()));
+    let history_transition = Rc::new(Cell::new(false));
+    let load_older_handler: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     {
         let follow_tail = follow_tail.clone();
+        let load_older_handler = load_older_handler.clone();
+        let show_full_history = show_full_history.clone();
+        let history_transition = history_transition.clone();
         scrolled.vadjustment().connect_value_changed(move |adjustment| {
             follow_tail.set(adjustment.value() + adjustment.page_size() >= adjustment.upper() - 24.0);
+            if adjustment.value() <= 24.0 && !show_full_history.get() && !history_transition.get() {
+                if let Some(load) = load_older_handler.borrow().clone() {
+                    load();
+                }
+            }
         });
     }
 
@@ -555,8 +570,14 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
         let stream_raw_ui = stream_raw_ui.clone();
         let entry_ui = entry.clone();
         let show_full_history = show_full_history.clone();
+        let current_full_history = current_full_history.clone();
+        let history_transition = history_transition.clone();
         Rc::new(move |name: String, history: Vec<history::Entry>, busy: Option<bool>| {
+            if current_conversation_ui.borrow().as_str() != name {
+                show_full_history.set(false);
+            }
             *current_conversation_ui.borrow_mut() = name.clone();
+            *current_full_history.borrow_mut() = history.clone();
             conversation_label_ui.set_text(&name);
             conversation_label_ui.queue_resize();
             conversation_label_ui.queue_draw();
@@ -575,27 +596,62 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
             stream_raw_ui.borrow_mut().clear();
             let chat_fade = chat_ui.clone();
             let scrolled_fade = scrolled_ui.clone();
+            history_transition.set(true);
             chat_fade.clear();
             chat_fade.set_visible(false);
             let visible_history = initial_history_slice(&history, show_full_history.get());
             if visible_history.len() < history.len() {
-                chat_fade.status_bubble(&format!(
-                    "[Показать более ранние сообщения — всего {}](walter://history-all)",
-                    history.len()
-                ));
+                chat_fade.status_bubble("Прокрутите вверх — более ранние сообщения загрузятся автоматически.");
             }
             render_history(&chat_fade, visible_history, running);
             if name == "Новая беседа" {
                 chat_fade.status_bubble("Новая беседа. Именованная история поднимается по команде.");
             }
             scroll_to_bottom(&scrolled_fade.vadjustment());
+            let history_transition = history_transition.clone();
             glib::idle_add_local_once(move || {
                 scroll_to_bottom(&scrolled_fade.vadjustment());
                 chat_fade.set_visible(true);
+                history_transition.set(false);
             });
             entry_ui.grab_focus();
         })
     };
+    {
+        let current_full_history = current_full_history.clone();
+        let show_full_history = show_full_history.clone();
+        let chat = chat_ui.clone();
+        let scrolled = scrolled_ui.clone();
+        let current_conversation = current_conversation_ui.clone();
+        let busy = busy_ui.clone();
+        let history_transition = history_transition.clone();
+        *load_older_handler.borrow_mut() = Some(Rc::new(move || {
+            let history = current_full_history.borrow().clone();
+            if history.len() <= INITIAL_HISTORY_LIMIT {
+                return;
+            }
+            show_full_history.set(true);
+            history_transition.set(true);
+            let adjustment = scrolled.vadjustment();
+            let old_upper = adjustment.upper();
+            let old_value = adjustment.value();
+            let running = busy.borrow().contains(current_conversation.borrow().as_str());
+            chat.clear();
+            chat.set_visible(false);
+            render_history(&chat, &history, running);
+            let chat = chat.clone();
+            let history_transition = history_transition.clone();
+            glib::idle_add_local_once(move || {
+                chat.set_visible(true);
+                let history_transition = history_transition.clone();
+                glib::idle_add_local_once(move || {
+                    let restored_value = restored_scroll_after_prepend(old_value, old_upper, adjustment.upper());
+                    adjustment.set_value(restored_value);
+                    history_transition.set(false);
+                });
+            });
+        }));
+    }
     let drain_events = move || -> glib::ControlFlow {
         let mut scroll = false;
         while let Ok(event) = receiver.try_recv() {
@@ -1439,7 +1495,7 @@ fn install_css() {
 
 #[cfg(test)]
 mod tests {
-    use super::{history, history_step_is_active, initial_history_slice, stream_preview, INITIAL_HISTORY_LIMIT};
+    use super::{history, history_step_is_active, initial_history_slice, restored_scroll_after_prepend, stream_preview, INITIAL_HISTORY_LIMIT};
 
     #[test]
     fn history_restore_marks_only_unfinished_last_step_active() {
@@ -1488,5 +1544,6 @@ mod tests {
         assert_eq!(tail.len(), INITIAL_HISTORY_LIMIT);
         assert_eq!(tail[0].content, "20");
         assert_eq!(initial_history_slice(&entries, true).len(), entries.len());
+        assert_eq!(restored_scroll_after_prepend(12.0, 1000.0, 2400.0), 1412.0);
     }
 }
