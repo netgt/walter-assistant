@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.30.3:
+
+- WebKit toolbar получил кнопку «Обновить» через `location.reload()`;
+- toolbar переведён с fixed + body padding на sticky в потоке документа, чтобы страница не уезжала под панель;
+- toolbar занимает весь viewport даже на сайтах с узкой центрированной колонкой;
+- стартовая страница браузера теперь `about:blank`, Google автоматически не загружается; Home также возвращает blank;
+- `about:` разрешён в normalize_url и browser chrome доступен на пустой странице;
+- unit tests и GUI screenshots blank/sticky; Privacy audit и Release core/tools/cli/SHA256.
+
 v0.30.2:
 
 - старая история подгружается порциями по 60 через GTK prepend, без clear/hide и мерцания;

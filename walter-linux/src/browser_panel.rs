@@ -129,11 +129,10 @@ impl BrowserPanel {
         let document_mode = self.current_path.borrow().is_some()
             || uri.as_deref().map(|url| url.starts_with("file://")).unwrap_or(false);
         if needs_home_page(uri.as_deref(), document_mode) {
-            // Выходим из PDF/file-preview в настоящий browser mode: open_url
-            // скрывает документный header и очищает current_path.
-            self.open_url("https://www.google.com");
+            // Первый открытый браузер пуст: никаких внешних запросов.
+            self.open_url(BROWSER_HOME_URL);
         } else {
-            let url = uri.as_deref().unwrap_or("https://www.google.com").to_string();
+            let url = uri.as_deref().unwrap_or(BROWSER_HOME_URL).to_string();
             // Повторный attach WebKit требует новой отрисовки; URL не меняется.
             self.open_url(&url);
         }
@@ -194,11 +193,13 @@ fn icon_available(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+const BROWSER_HOME_URL: &str = "about:blank";
+
 /// Browser chrome живёт внутри WebKit DOM, а не в GTK. Скрипт идемпотентен и
 /// переустанавливает toolbar после каждой навигации, не трогая file-preview.
 const BROWSER_CHROME_SCRIPT: &str = r#"
 (() => {
-  if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+  if (!['http:', 'https:', 'about:'].includes(location.protocol)) return;
   window.__walterSyncAddress = (url) => {
     const input = document.getElementById('walter-address');
     if (input && document.activeElement !== input) input.value = url || '';
@@ -210,13 +211,14 @@ const BROWSER_CHROME_SCRIPT: &str = r#"
     toolbar.innerHTML = `
       <button id="walter-back" type="button" title="Назад" aria-label="Назад">←</button>
       <button id="walter-forward" type="button" title="Вперёд" aria-label="Вперёд">→</button>
+      <button id="walter-reload" type="button" title="Обновить" aria-label="Обновить">↻</button>
       <button id="walter-stop" type="button" title="Стоп" aria-label="Стоп">×</button>
       <button id="walter-home" type="button" title="Домой" aria-label="Домой">⌂</button>
       <form id="walter-address-form"><input id="walter-address" type="text" autocomplete="off" spellcheck="false" aria-label="Адрес страницы" /></form>`;
     const style = document.createElement('style');
     style.id = 'walter-browser-toolbar-style';
     style.textContent = `
-      #walter-browser-toolbar{position:fixed;z-index:2147483647;top:0;left:0;right:0;height:44px;display:flex;align-items:center;gap:6px;padding:6px 10px;box-sizing:border-box;background:rgba(248,249,251,.98);border-bottom:1px solid #dfe2e7;font-family:system-ui,-apple-system,sans-serif;color:#20242a}
+      #walter-browser-toolbar{position:sticky;z-index:2147483647;top:0;left:0;right:0;width:100vw;max-width:100vw;margin-left:calc(50% - 50vw);height:44px;display:flex;align-items:center;gap:6px;padding:6px 10px;box-sizing:border-box;background:rgba(248,249,251,.98);border-bottom:1px solid #dfe2e7;font-family:system-ui,-apple-system,sans-serif;color:#20242a}
       #walter-browser-toolbar button{width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:#30353b;font-size:19px;line-height:30px;padding:0;cursor:pointer}
       #walter-browser-toolbar button:hover{background:#e6eaf0}
       #walter-address-form{display:flex;flex:1;height:32px;margin:0}
@@ -224,11 +226,12 @@ const BROWSER_CHROME_SCRIPT: &str = r#"
       #walter-address:focus{border-color:#7aa7e8;box-shadow:0 0 0 2px rgba(65,118,230,.12)}`;
     document.body.prepend(toolbar);
     document.body.appendChild(style);
-    document.body.style.setProperty('padding-top', '44px', 'important');
+    document.body.style.removeProperty('padding-top');
     document.getElementById('walter-back').addEventListener('click', () => history.back());
     document.getElementById('walter-forward').addEventListener('click', () => history.forward());
+    document.getElementById('walter-reload').addEventListener('click', () => location.reload());
     document.getElementById('walter-stop').addEventListener('click', () => window.stop());
-    document.getElementById('walter-home').addEventListener('click', () => { location.href = 'https://www.google.com'; });
+    document.getElementById('walter-home').addEventListener('click', () => { location.href = 'about:blank'; });
     document.getElementById('walter-address-form').addEventListener('submit', (event) => {
       event.preventDefault();
       const raw = document.getElementById('walter-address').value.trim();
@@ -254,7 +257,7 @@ fn needs_home_page(uri: Option<&str>, document_mode: bool) -> bool {
 
 fn normalize_url(raw: &str) -> String {
     let raw = raw.trim();
-    if raw.starts_with("http://") || raw.starts_with("https://") || raw.starts_with("file://") {
+    if raw.starts_with("http://") || raw.starts_with("https://") || raw.starts_with("file://") || raw.starts_with("about:") {
         raw.to_string()
     } else {
         format!("https://{raw}")
@@ -263,7 +266,7 @@ fn normalize_url(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{needs_home_page, BROWSER_CHROME_SCRIPT};
+    use super::{needs_home_page, BROWSER_CHROME_SCRIPT, BROWSER_HOME_URL};
 
     #[test]
     fn empty_browser_needs_home_page() {
@@ -287,12 +290,20 @@ mod tests {
 
     #[test]
     fn webkit_toolbar_contains_navigation_and_address_controls() {
-        for id in ["walter-back", "walter-forward", "walter-stop", "walter-home", "walter-address"] {
+        for id in ["walter-back", "walter-forward", "walter-reload", "walter-stop", "walter-home", "walter-address"] {
             assert!(BROWSER_CHROME_SCRIPT.contains(id), "missing {id}");
         }
         assert!(BROWSER_CHROME_SCRIPT.contains("history.back()"));
         assert!(BROWSER_CHROME_SCRIPT.contains("history.forward()"));
         assert!(BROWSER_CHROME_SCRIPT.contains("window.stop()"));
+        assert!(BROWSER_CHROME_SCRIPT.contains("location.reload()"));
+    }
+
+    #[test]
+    fn browser_home_is_blank_and_toolbar_stays_in_document_flow() {
+        assert_eq!(BROWSER_HOME_URL, "about:blank");
+        assert!(BROWSER_CHROME_SCRIPT.contains("position:sticky"));
+        assert!(!BROWSER_CHROME_SCRIPT.contains("setProperty('padding-top'"));
     }
 }
 
