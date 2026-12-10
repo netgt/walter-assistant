@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.31.0 — связанные устройства по email:
+
+- отдельный блок настроек: device ID, Email, Password, IMAP/SMTP server:port, allowlist и poll interval;
+- `remote_mail_worker` внутри `walterd`: IMAP raw messages, `[Walter]`, JSON TaskEnvelope и plain text;
+- Agent execution через существующий ConversationPool без GTK fanout; результат `[Walter-RESULT]` через SMTP с X-Walter headers;
+- persistent idempotency store, duplicate/restart не запускает Agent повторно; pending/running recovery без повторных действий;
+- реальный Mail.ru roundtrip `test-remote-004: succeeded`; duplicate и restart duplicate: 4 records без роста;
+- `scripts/send_remote_task.py` для заданий с этого компьютера; REMOTE-MAIL.md; Privacy audit и Release core/tools/cli/SHA256.
+
 v0.30.4:
 
 - исправлено перекрытие страницы WebKit toolbar, включая `position:absolute` и `position:fixed` контент;

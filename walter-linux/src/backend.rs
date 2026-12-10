@@ -144,7 +144,7 @@ fn canonical_conversation_name(name: &str) -> String {
     if slug == "home" { "Home".to_string() } else { slug }
 }
 
-struct ConversationPool {
+pub struct ConversationPool {
     agents: std::collections::HashMap<String, Arc<Mutex<Agent>>>,
     cancels: std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
     live_histories: std::collections::HashMap<String, Arc<Mutex<History>>>,
@@ -504,6 +504,7 @@ pub fn run_daemon() -> Result<(), String> {
     let (background_sender, background_receiver) = std::sync::mpsc::channel::<UiEvent>();
     crate::background::run_worker(background_sender);
     start_external_background();
+    crate::remote_mail::spawn_remote_mail_worker(pool.clone());
     {
         let pool = pool.clone();
         let clients = clients.clone();
@@ -878,6 +879,48 @@ pub fn run_query_in(
     sender: std::sync::mpsc::Sender<UiEvent>,
 ) -> Result<(), String> {
     run_query_with_mode(conversation, query, sender, false)
+}
+
+/// Выполнение удалённого задания без GTK subscribers. Используется remote mail worker.
+pub fn execute_remote_agent_query(
+    pool: Arc<Mutex<ConversationPool>>,
+    conversation: String,
+    query: String,
+) -> Result<String, String> {
+    let (writer_stream, reader_stream) = UnixStream::pair().map_err(|e| e.to_string())?;
+    let writer = Arc::new(Mutex::new(writer_stream));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut reader = BufReader::new(reader_stream);
+        while let Ok(Some(line)) = read_line(&mut reader) {
+            match serde_json::from_str::<Response>(&line) {
+                Ok(Response::Event(UiEvent::Reply { reply, .. })) => {
+                    let _ = sender.send(Ok(reply));
+                    return;
+                }
+                Ok(Response::Event(UiEvent::Scoped { event, .. })) if matches!(event.as_ref(), UiEvent::Reply { .. }) => {
+                    if let UiEvent::Reply { reply, .. } = *event {
+                        let _ = sender.send(Ok(reply));
+                        return;
+                    }
+                }
+                Ok(Response::Error(message)) => {
+                    let _ = sender.send(Err(message));
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let _ = sender.send(Err("Agent loop завершился без финального ответа.".to_string()));
+    });
+    let clients: Clients = Arc::new(Mutex::new(Vec::new()));
+    let result = run_query_on_daemon(query, conversation, writer, pool, clients, false);
+    let result = match result {
+        Err(message) => Err(message),
+        Ok(()) => receiver.recv().unwrap_or_else(|_| Err("Не удалось получить ответ Agent loop.".to_string())),
+    };
+    let _ = reader.join();
+    result
 }
 
 /// Запуск из Quick/CLI: stream дополнительно рассылается GTK subscribers.

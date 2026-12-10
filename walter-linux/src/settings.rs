@@ -10,7 +10,7 @@ use crate::config::{models_endpoint, ApiProfile, Config, FileAssociation};
 use gtk4 as gtk;
 use gtk::prelude::*;
 use gtk::{
-    Application, ApplicationWindow, Box as GtkBox, Button, ComboBoxText, Entry, Label, Orientation,
+    Application, ApplicationWindow, Box as GtkBox, Button, CheckButton, ComboBoxText, Entry, Label, Orientation,
     Overlay, ScrolledWindow, WindowHandle,
 };
 
@@ -355,6 +355,19 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
         false,
     );
 
+    // --- Связанные устройства ---
+    let card = section(&content, "Связанные устройства");
+    let remote_enabled = CheckButton::with_label("Включить обмен заданиями по email");
+    remote_enabled.set_active(config.remote_mail_enabled);
+    card.append(&remote_enabled);
+    add_entry(&card, &mut *entries.borrow_mut(), "device_id", "ID устройства", &config.device_id, false);
+    add_entry(&card, &mut *entries.borrow_mut(), "remote_mail_email", "Email", &config.remote_mail_email, false);
+    add_entry(&card, &mut *entries.borrow_mut(), "remote_mail_password", "Password", &config.remote_mail_password, true);
+    add_entry(&card, &mut *entries.borrow_mut(), "remote_mail_imap", "IMAP server:port", &config.remote_mail_imap, false);
+    add_entry(&card, &mut *entries.borrow_mut(), "remote_mail_smtp", "SMTP server:port", &config.remote_mail_smtp, false);
+    add_entry(&card, &mut *entries.borrow_mut(), "remote_mail_allowed_senders", "Разрешённые отправители (через запятую)", &config.remote_mail_allowed_senders.join(", "), false);
+    add_entry(&card, &mut *entries.borrow_mut(), "remote_mail_poll_seconds", "Период опроса, секунды", &config.remote_mail_poll_seconds.to_string(), false);
+
     // --- Визуальные инструменты ---
     let card = section(&content, "Визуальные инструменты");
     add_entry(&card, &mut *entries.borrow_mut(), "browser_executable", "Команда браузера", &config.browser_executable, false);
@@ -458,11 +471,29 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
         next.deepseek_search_url = text(&form, "deepseek_search_url");
         next.deepseek_search_key = text(&form, "deepseek_search_key");
         next.deepseek_search_model = text(&form, "deepseek_search_model");
+        next.remote_mail_enabled = remote_enabled.is_active();
+        next.device_id = text(&form, "device_id");
+        next.remote_mail_email = text(&form, "remote_mail_email");
+        next.remote_mail_password = text(&form, "remote_mail_password");
+        next.remote_mail_imap = text(&form, "remote_mail_imap");
+        next.remote_mail_smtp = text(&form, "remote_mail_smtp");
+        next.remote_mail_allowed_senders = text(&form, "remote_mail_allowed_senders")
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_string)
+            .collect();
         next.browser_executable = text(&form, "browser_executable");
         next.terminal_command = text(&form, "terminal_command");
         next.default_text_editor = text(&form, "default_text_editor");
 
         if let Err(message) = (|| -> Result<(), String> {
+            next.remote_mail_poll_seconds = text(&form, "remote_mail_poll_seconds")
+                .parse::<u32>()
+                .map_err(|_| "Период опроса должен быть целым числом секунд.".to_string())?;
+            if next.remote_mail_poll_seconds < 10 {
+                return Err("Период опроса не должен быть меньше 10 секунд.".to_string());
+            }
             next.deepseek_basic_count = text(&form, "deepseek_basic_count")
                 .parse::<u32>()
                 .map_err(|_| "Количество результатов DeepSeek Basic должно быть целым числом.".to_string())?;

@@ -17,6 +17,7 @@ pub mod memory;
 pub mod messengers;
 pub mod ocr;
 pub mod prompt;
+pub mod remote_mail;
 pub mod schedule;
 pub mod schema;
 pub mod skills;

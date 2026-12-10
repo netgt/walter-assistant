@@ -22,6 +22,7 @@ mod messengers;
 mod ocr;
 mod prompt;
 mod quick;
+mod remote_mail;
 mod schedule;
 mod schema;
 mod settings;

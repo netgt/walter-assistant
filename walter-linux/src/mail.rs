@@ -137,6 +137,41 @@ pub fn list(account: &MailAccount, folder: &str, limit: u32) -> Result<Vec<MailH
     Ok(heads)
 }
 
+/// Сырое RFC822 письмо для machine-to-machine протоколов.
+pub fn raw_by_uid(account: &MailAccount, folder: &str, uid: u32) -> Result<Vec<u8>, String> {
+    let client = connect(account)?;
+    let mut session = client
+        .login(&account.user, &account.pass)
+        .map_err(|(e, _)| format!("IMAP login: {e}"))?;
+    session.select(folder).map_err(|e| format!("IMAP select {folder}: {e}"))?;
+    let fetched = session
+        .uid_fetch(format!("{uid}"), "(RFC822)")
+        .map_err(|e| format!("IMAP uid_fetch: {e}"))?;
+    let Some(message) = fetched.iter().find(|m| m.uid == Some(uid)) else {
+        return Err(format!("Письмо UID {uid} не найдено в {folder}."));
+    };
+    let raw = message.body().ok_or("пустое тело письма")?.to_vec();
+    session.logout().ok();
+    Ok(raw)
+}
+
+pub fn mark_seen(account: &MailAccount, folder: &str, uid: u32) -> Result<(), String> {
+    let client = connect(account)?;
+    let mut session = client
+        .login(&account.user, &account.pass)
+        .map_err(|(e, _)| format!("IMAP login: {e}"))?;
+    session.select(folder).map_err(|e| format!("IMAP select {folder}: {e}"))?;
+    session
+        .uid_store(format!("{uid}"), "+FLAGS.SILENT (\\Seen)")
+        .map_err(|e| format!("IMAP mark seen: {e}"))?;
+    session.logout().ok();
+    Ok(())
+}
+
+pub fn plain_body(parsed: &mailparse::ParsedMail) -> String {
+    body_text(parsed)
+}
+
 /// Полное письмо по UID: заголовки + текст.
 pub fn read_by_uid(account: &MailAccount, folder: &str, uid: u32) -> Result<String, String> {
     let client = connect(account)?;
@@ -223,7 +258,17 @@ fn collect_parts(part: &mailparse::ParsedMail, text: &mut String, html: &mut Str
 
 /// Отправка письма (STARTTLS). Требует подтверждения на уровне инструмента.
 pub fn send(account: &MailAccount, to: &str, subject: &str, body: &str) -> Result<(), String> {
-    use lettre::message::header::ContentType;
+    send_with_headers(account, to, subject, body, &[])
+}
+
+pub fn send_with_headers(
+    account: &MailAccount,
+    to: &str,
+    subject: &str,
+    body: &str,
+    headers: &[(&str, &str)],
+) -> Result<(), String> {
+    use lettre::message::header::{ContentType, HeaderName, HeaderValue};
     use lettre::transport::smtp::authentication::Credentials;
     use lettre::{Message, SmtpTransport, Transport};
     let from = if account.user.contains('@') {
@@ -231,13 +276,19 @@ pub fn send(account: &MailAccount, to: &str, subject: &str, body: &str) -> Resul
     } else {
         format!("{}@{}", account.user, account.imap_host.trim_start_matches("imap."))
     };
-    let email = Message::builder()
+    let mut email = Message::builder()
         .from(from.parse::<lettre::message::Mailbox>().map_err(|e| e.to_string())?)
         .to(to.parse::<lettre::message::Mailbox>().map_err(|e| e.to_string())?)
         .subject(subject)
         .header(ContentType::TEXT_PLAIN)
         .body(body.to_string())
         .map_err(|e| e.to_string())?;
+    for (name, value) in headers {
+        email.headers_mut().insert_raw(HeaderValue::new(
+            HeaderName::new_from_ascii(name.to_string()).map_err(|e| e.to_string())?,
+            value.to_string(),
+        ));
+    }
     let smtp_host = account.smtp_host.clone();
     let creds = Credentials::new(account.user.clone(), account.pass.clone());
     let transport = SmtpTransport::relay(&smtp_host)

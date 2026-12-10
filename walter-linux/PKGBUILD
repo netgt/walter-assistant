@@ -1,5 +1,5 @@
 pkgname=('walter-linux' 'walter-linux-tools' 'walter-linux-cli')
-pkgver=0.30.4
+pkgver=0.31.0
 pkgrel=1
 pkgdesc="Walter — модульный персональный агент для Linux"
 arch=('x86_64')
@@ -53,6 +53,8 @@ package_walter-linux() {
   install -Dm644 QUICK-QUERY.md "$pkgdir/usr/share/doc/walter-linux/QUICK-QUERY.md"
   install -Dm644 API-PROFILES.md "$pkgdir/usr/share/doc/walter-linux/API-PROFILES.md"
   install -Dm644 SEARCH.md "$pkgdir/usr/share/doc/walter-linux/SEARCH.md"
+  install -Dm644 REMOTE-MAIL.md "$pkgdir/usr/share/doc/walter-linux/REMOTE-MAIL.md"
+  install -Dm755 scripts/send_remote_task.py "$pkgdir/usr/share/doc/walter-linux/scripts/send_remote_task.py"
 }
 
 package_walter-linux-tools() {
