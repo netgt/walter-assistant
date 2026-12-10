@@ -418,6 +418,15 @@ impl Transcript {
         chat_links::append_bubble(&self.container, chat_links::BubbleKind::Status, text, link);
     }
 
+    pub fn set_visible(&self, visible: bool) {
+        self.container.set_visible(visible);
+    }
+
+    /// Мгновенный шаг ожидания до первого reasoning/delta.
+    pub fn step_wait(&self, text: &str) {
+        self.new_step(text, Phase::Thinking);
+    }
+
     fn with_link(&self, f: impl FnOnce(&LinkHandler)) {
         let link = self.on_link.borrow();
         if let Some(link) = link.as_ref() {
@@ -463,6 +472,8 @@ impl Transcript {
             self.new_step("Думаю", phase);
         }
         if let Some(row) = self.current.borrow().as_ref() {
+            row.set_title("Думаю");
+            row.set_phase(phase);
             row.append_reasoning(delta);
         }
     }

@@ -154,7 +154,10 @@ impl Agent {
                 }
                 Err(message) if retryable_model_transport_error(&message) && network_retries < 2 => {
                     network_retries += 1;
-                    status(format!("Сетевая ошибка потока. Повторяю запрос {network_retries}/2 без потери контекста."));
+                    status(format!(
+                        "Поток модели прерван ({}). Повторяю запрос {network_retries}/2 без потери контекста.",
+                        transport_error_reason(&message)
+                    ));
                     tokio::time::sleep(Duration::from_millis(500 * network_retries as u64)).await;
                     continue 'steps;
                 }
@@ -515,6 +518,25 @@ fn parse_rename_query(query: &str) -> Result<(String, String), String> {
     Ok((old.trim().to_string(), new.trim().to_string()))
 }
 
+fn transport_error_reason(message: &str) -> &'static str {
+    let text = message.to_lowercase();
+    if text.contains("error decoding response body") {
+        "соединение оборвалось при чтении ответа"
+    } else if text.contains("timed out") || text.contains("timeout") {
+        "таймаут ответа"
+    } else if text.contains("connection reset") || text.contains("connection closed") {
+        "соединение сброшено"
+    } else if text.contains("http 429") {
+        "лимит запросов HTTP 429"
+    } else if text.contains("http 500") || text.contains("http 502") || text.contains("http 503") || text.contains("http 504") {
+        "сервер временно недоступен"
+    } else if text.contains("пустой поток") {
+        "модель завершила пустой поток"
+    } else {
+        "сбой сети"
+    }
+}
+
 fn retryable_model_transport_error(message: &str) -> bool {
     let text = message.to_lowercase();
     text.starts_with("поток:")
@@ -717,5 +739,13 @@ mod tests {
         assert_eq!(unexpected_provider_sections(bad, report), vec!["duckduckgo — не ответил"]);
         let good = "## Результат\n### 1. Yandex — ответил\n### 2. DeepSeek Basic — ответил\n### Вывод";
         assert!(unexpected_provider_sections(good, report).is_empty());
+    }
+
+    #[test]
+    fn transport_retry_reason_is_safe_and_specific() {
+        assert!(retryable_model_transport_error("поток: error decoding response body"));
+        assert!(!retryable_model_transport_error("HTTP 401: unauthorized"));
+        assert_eq!(transport_error_reason("поток: error decoding response body"), "соединение оборвалось при чтении ответа");
+        assert_eq!(transport_error_reason("поток: connection reset"), "соединение сброшено");
     }
 }

@@ -494,10 +494,9 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
 
     let transcript = Transcript::new(chat_box.clone());
     transcript.set_link_handler(open_link.clone());
-    {
-        let history = history::History::load();
-        render_history(&transcript, &history.entries, false);
-    }
+    // Не рендерим историю дважды: backend вернёт актуальную live history.
+    // До этого окно уже видимо и показывает лёгкий startup status.
+    transcript.status_bubble("Загружаю историю…");
 
     let (sender, receiver) = std::sync::mpsc::channel::<UiEvent>();
     *conversation_sender.borrow_mut() = Some(sender.clone());
@@ -557,11 +556,16 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
             let chat_fade = chat_ui.clone();
             let scrolled_fade = scrolled_ui.clone();
             chat_fade.clear();
+            chat_fade.set_visible(false);
             render_history(&chat_fade, &history, running);
             if name == "Новая беседа" {
                 chat_fade.status_bubble("Новая беседа. Именованная история поднимается по команде.");
             }
             scroll_to_bottom(&scrolled_fade.vadjustment());
+            glib::idle_add_local_once(move || {
+                scroll_to_bottom(&scrolled_fade.vadjustment());
+                chat_fade.set_visible(true);
+            });
             entry_ui.grab_focus();
         })
     };
@@ -740,6 +744,7 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
             busy.borrow_mut().insert(conversation.clone());
             stream_raw.borrow_mut().clear();
             transcript.user_bubble(&text);
+            transcript.step_wait("Соединяюсь с моделью…");
             follow_tail.set(true);
             scroll_to_bottom(&scrolled.vadjustment());
             send_button.set_visible(false);
