@@ -2102,6 +2102,20 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         TelegramProxyManager.disable(this@MainActivity)
                     }
                 }
+                // e2e (DEBUG): собственный WebProxyTransport → локальный TDLib endpoint.
+                LaunchedEffect(Unit) {
+                    val b64 = intent.getStringExtra("e2e_tg_transport_b64")
+                    if (b64 != null && BuildConfig.DEBUG) {
+                        intent.removeExtra("e2e_tg_transport_b64")
+                        val raw = runCatching {
+                            String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8)
+                        }.getOrDefault("")
+                        val result = runCatching { TelegramProxyManager.configureTransport(this@MainActivity, raw) }
+                        val error = result.exceptionOrNull()
+                        val code = (error as? io.github.tdlibandroid.ktx.TdException)?.code?.toString().orEmpty()
+                        DebugLog.log("tg-transport", result.getOrElse { "ошибка: ${error?.javaClass?.simpleName} code=$code" })
+                    }
+                }
                 // e2e (DEBUG): контрольный MTProto mode той же proxy-ссылки.
                 LaunchedEffect(Unit) {
                     val b64 = intent.getStringExtra("e2e_tg_mtproto_b64")
