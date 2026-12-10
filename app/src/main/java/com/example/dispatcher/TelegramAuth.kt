@@ -36,6 +36,7 @@ object TelegramAuth {
                 apiHash = BuildConfig.TG_API_HASH
             )
             created.init()
+            observeCarrier(ctx, created)
             client = created
             scope.launch {
                 created.updates.collect { update ->
@@ -55,6 +56,61 @@ object TelegramAuth {
         }.onFailure {
             _state.value = UiState("ERROR", it.message ?: "TDLib недоступен")
         }.getOrNull()
+    }
+
+    private fun observeCarrier(ctx: Context, td: TdClient) {
+        scope.launch {
+            td.updates.collect { update ->
+                when (update) {
+                    is TdApi.UpdateWebProxyCarrierOpened -> {
+                        val carrier = update.carrier
+                        DebugLog.log("tg-carrier", "opened id=${carrier.id} temporary=${carrier.isTemporary}")
+                        scope.launch {
+                            runCatching {
+                                val http = okhttp3.OkHttpClient()
+                                http.newCall(okhttp3.Request.Builder().url(carrier.url).get().build()).execute().use {
+                                    DebugLog.log("tg-carrier-http", "HTTP ${it.code}")
+                                }
+                            }.onFailure {
+                                DebugLog.log("tg-carrier-http", it.javaClass.simpleName)
+                            }
+                        }
+                        TelegramWebProxyCarrier.open(
+                            ctx,
+                            carrier,
+                            onText = { id, text ->
+                                scope.launch {
+                                    td.send(TdApi.ProcessWebProxyCarrierMessage(id, TdApi.WebProxyCarrierMessageText(text)))
+                                }
+                            },
+                            onBinary = { id, data ->
+                                scope.launch {
+                                    td.send(TdApi.ProcessWebProxyCarrierMessage(id, TdApi.WebProxyCarrierMessageBinary(data)))
+                                }
+                            },
+                            onError = { id, kind, message ->
+                                DebugLog.log("tg-carrier", "error id=$id kind=$kind")
+                                scope.launch {
+                                    val error = when (kind) {
+                                        "unsupported" -> TdApi.WebProxyCarrierErrorUnsupported()
+                                        "paused" -> TdApi.WebProxyCarrierErrorPaused()
+                                        "load", "load_failed" -> TdApi.WebProxyCarrierErrorLoadFailed(message)
+                                        else -> TdApi.WebProxyCarrierErrorTerminated()
+                                    }
+                                    td.send(TdApi.ReportWebProxyCarrierError(id, error))
+                                }
+                            }
+                        )
+                    }
+                    is TdApi.UpdateWebProxyCarrierData ->
+                        TelegramWebProxyCarrier.deliver(update.carrierId, update.data)
+                    is TdApi.UpdateWebProxyCarrierClosed -> {
+                        DebugLog.log("tg-carrier", "closed id=${update.carrierId}")
+                        TelegramWebProxyCarrier.close(update.carrierId)
+                    }
+                }
+            }
+        }
     }
 
     private fun applyState(state: TdApi.AuthorizationState) {

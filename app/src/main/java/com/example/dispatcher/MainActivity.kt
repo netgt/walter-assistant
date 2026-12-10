@@ -2095,6 +2095,45 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         }
                     }
                 }
+                // e2e (DEBUG): отключение proxy после теста.
+                LaunchedEffect(Unit) {
+                    if (intent.getBooleanExtra("e2e_tg_proxy_disable", false) && BuildConfig.DEBUG) {
+                        intent.removeExtra("e2e_tg_proxy_disable")
+                        TelegramProxyManager.disable(this@MainActivity)
+                    }
+                }
+                // e2e (DEBUG): контрольный MTProto mode той же proxy-ссылки.
+                LaunchedEffect(Unit) {
+                    val b64 = intent.getStringExtra("e2e_tg_mtproto_b64")
+                    if (b64 != null && BuildConfig.DEBUG) {
+                        intent.removeExtra("e2e_tg_mtproto_b64")
+                        val raw = runCatching {
+                            String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8)
+                        }.getOrDefault("")
+                        val result = runCatching { TelegramProxyManager.configureMtproto(this@MainActivity, raw) }
+                        val error = result.exceptionOrNull()
+                        val code = (error as? io.github.tdlibandroid.ktx.TdException)?.code?.toString().orEmpty()
+                        val message = (error?.message ?: "").replace(raw, "[proxy]")
+                        DebugLog.log("tg-proxy", if (result.isSuccess) "MTProto ping успешен" else "MTProto ошибка: ${error?.javaClass?.simpleName}: $message code=$code")
+                    }
+                }
+                // e2e (DEBUG): полная proxy-ссылка → TDLib, значение не логируется.
+                LaunchedEffect(Unit) {
+                    val b64 = intent.getStringExtra("e2e_tg_proxy_b64")
+                    if (b64 != null && BuildConfig.DEBUG) {
+                        intent.removeExtra("e2e_tg_proxy_b64")
+                        val raw = runCatching {
+                            String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8)
+                        }.getOrDefault("")
+                        val result = runCatching { TelegramProxyManager.configure(this@MainActivity, raw) }
+                        val safeError = result.exceptionOrNull()?.let { error ->
+                            val secret = runCatching { TelegramWebProxyLink.parse(raw).secret }.getOrDefault("")
+                            val code = (error as? io.github.tdlibandroid.ktx.TdException)?.code?.toString().orEmpty()
+                            (error.message ?: "").replace(raw, "[proxy]").replace(secret, "[secret]") + " code=$code"
+                        }.orEmpty()
+                        DebugLog.log("tg-proxy", if (result.isSuccess) "подключение и ping завершены" else "ошибка: ${result.exceptionOrNull()?.javaClass?.simpleName}: $safeError")
+                    }
+                }
                 // e2e (DEBUG): импорт search config через SecurePrefs, значения не логируются.
                 LaunchedEffect(Unit) {
                     val b64 = intent.getStringExtra("e2e_search_config_b64")
@@ -6690,6 +6729,12 @@ private fun TelegramAuthBlock() {
     var phone by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var proxyInput by remember {
+        mutableStateOf(SecurePrefs.read(ctx, ctx.getSharedPreferences(Prefs.NAME, android.content.Context.MODE_PRIVATE), Prefs.KEY_TG_PROXY, ""))
+    }
+    var proxyBusy by remember { mutableStateOf(false) }
+    var proxyStatus by remember { mutableStateOf("") }
+    val proxyScope = rememberCoroutineScope()
     LaunchedEffect(Unit) { TelegramAuth.refresh(ctx) }
     Column(Modifier.fillMaxWidth()) {
         Text("Вход в Telegram через TDLib", fontSize = 13.sp, color = DsText, fontFamily = Mono)
@@ -6750,6 +6795,39 @@ private fun TelegramAuthBlock() {
         if (state.message.isNotBlank() && state.status != "READY") {
             Spacer(Modifier.height(6.dp))
             Text(state.message, fontSize = 11.sp, color = DsHint, fontFamily = Mono, lineHeight = 16.sp)
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("Web proxy Telegram", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DsText)
+        Spacer(Modifier.height(4.dp))
+        OutlinedTextField(
+            value = proxyInput,
+            onValueChange = { proxyInput = it },
+            placeholder = { Text("https://t.me/proxy?server=…&port=…&secret=…") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = false
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RoundIconButton(R.drawable.ic_check, if (proxyBusy) "Проверяю…" else "Включить и проверить", enabled = !proxyBusy && proxyInput.isNotBlank()) {
+                proxyBusy = true
+                proxyStatus = ""
+                proxyScope.launch {
+                    proxyStatus = runCatching { TelegramProxyManager.configure(ctx, proxyInput) }
+                        .getOrElse { "Proxy не включён: ${it.message ?: it.javaClass.simpleName}" }
+                    proxyBusy = false
+                }
+            }
+            RoundIconButton(R.drawable.ic_close, "Отключить proxy", enabled = !proxyBusy) {
+                proxyScope.launch {
+                    runCatching { TelegramProxyManager.disable(ctx) }
+                    proxyInput = ""
+                    proxyStatus = "Proxy отключён"
+                }
+            }
+        }
+        if (proxyStatus.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(proxyStatus, fontSize = 11.sp, color = DsHint, lineHeight = 16.sp)
         }
     }
 }
