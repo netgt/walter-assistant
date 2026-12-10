@@ -236,6 +236,18 @@ Walter вызовет `finance_learn` и сохранит правило с як
 
 Сессия хранится в app-private каталоге TDLib и переживает перезапуск/обновление. QR-вход пока не включён.
 
+### Web proxy (экспериментально)
+
+В **Настройки → Telegram → Web proxy Telegram** вставляется полная ссылка вида `https://t.me/proxy?server=…&port=443&secret=…`. Walter сам извлекает `server`, `port`, `secret` и опциональный `path`, сохраняет ссылку через SecurePrefs и вызывает TDLib `AddProxy → EnableProxy → PingProxy`.
+
+- Proxy применяется только к TDLib, не к модели или остальным инструментам.
+- TDLib требует для `ProxyTypeWeb` порт **443**; другой порт отклоняется кодом 400.
+- Carrier — скрытый WebView на каждый TDLib carrier, с origin/path ограничениями, string/ArrayBuffer bridge и закрытием через `{"t":"close"}`.
+- URL, fragment и secret не печатаются в логи.
+- «Отключить proxy» отключает TDLib proxy и удаляет сохранённую ссылку.
+
+Это экспериментальный TDLib/Telegram режим: успешный ping у конкретного endpoint обязателен, само наличие настройки не означает работоспособность relay.
+
 Для сборки нужны одноразовые `apiId/apiHash` разработчика из `my.telegram.org` — локальный `telegram.properties` (в `.gitignore`, в исходники не попадает). Пользователю вводить их не нужно. Чужие ключи Telegram X/NekoX не используются. Prebuilt Maven-пакеты `io.github.tdlib-android:core:0.1.3` и `:ktx:0.1.3`, без сборки NDK.
 
 ### Инструменты
