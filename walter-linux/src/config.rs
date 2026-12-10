@@ -106,6 +106,16 @@ pub struct Config {
     pub loop_last_ts: i64,
     pub max_token: String,
     pub max_offset: i64,
+    // --- Связанные устройства по email ---
+    pub remote_mail_enabled: bool,
+    pub device_id: String,
+    pub remote_mail_email: String,
+    pub remote_mail_password: String,
+    pub remote_mail_imap: String,
+    pub remote_mail_smtp: String,
+    pub remote_mail_allowed_senders: Vec<String>,
+    pub remote_mail_poll_seconds: u32,
+    pub remote_mail_allow_scoped_system_actions: bool,
 }
 
 impl Default for Config {
@@ -148,6 +158,15 @@ impl Default for Config {
             loop_last_ts: 0,
             max_token: String::new(),
             max_offset: 0,
+            remote_mail_enabled: false,
+            device_id: "desktop-home".to_string(),
+            remote_mail_email: String::new(),
+            remote_mail_password: String::new(),
+            remote_mail_imap: "imap.mail.ru:993".to_string(),
+            remote_mail_smtp: "smtp.mail.ru:465".to_string(),
+            remote_mail_allowed_senders: Vec::new(),
+            remote_mail_poll_seconds: 60,
+            remote_mail_allow_scoped_system_actions: false,
         }
     }
 }
