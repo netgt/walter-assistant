@@ -4,6 +4,14 @@
 
 ## Статус
 
+v0.30.0 — WebKit browser chrome, window controls и быстрый initial history:
+
+- браузер получил toolbar внутри WebKit DOM: назад, вперёд, стоп, домой и адресная строка с URL/search navigation; GTK-кнопки браузера не добавляются;
+- реальная проверка: example.com → example.org через address form → назад → example.com;
+- главное окно получило крестик закрытия справа; terminal/browser перенесены слева рядом с Home;
+- initial history ограничена последними 60 entries, поэтому GTK не блокируется рендером сотен сообщений; `walter://history-all` открывает полную историю;
+- unit tests toolbar/history tail, GUI screenshot; Privacy audit и Release core/tools/cli/SHA256.
+
 v0.29.3 — отзывчивость UI и надёжность SSE:
 
 - startup больше не рендерит историю дважды: окно сразу показывает «Загружаю историю…», единственный backend-рендер скрыт до установки scroll в конец;

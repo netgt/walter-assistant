@@ -77,14 +77,22 @@ impl BrowserPanel {
         };
 
         view.connect_load_changed(move |view, event| {
-            if event == webkit6::LoadEvent::Finished {
+            if matches!(event, webkit6::LoadEvent::Committed | webkit6::LoadEvent::Finished) {
                 view.evaluate_javascript(
-                    "document.documentElement.style.colorScheme='light';",
+                    BROWSER_CHROME_SCRIPT,
                     None,
                     None,
                     None::<&gtk::gio::Cancellable>,
                     |_| {},
                 );
+            }
+            if event == webkit6::LoadEvent::Finished {
+                let url = view.uri().map(|uri| uri.to_string()).unwrap_or_default();
+                let script = format!(
+                    "document.documentElement.style.colorScheme='light';if(window.__walterSyncAddress)window.__walterSyncAddress({});",
+                    serde_json::to_string(&url).unwrap_or_else(|_| "\"\"".to_string())
+                );
+                view.evaluate_javascript(&script, None, None, None::<&gtk::gio::Cancellable>, |_| {});
             }
         });
 
@@ -186,6 +194,56 @@ fn icon_available(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Browser chrome живёт внутри WebKit DOM, а не в GTK. Скрипт идемпотентен и
+/// переустанавливает toolbar после каждой навигации, не трогая file-preview.
+const BROWSER_CHROME_SCRIPT: &str = r#"
+(() => {
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+  window.__walterSyncAddress = (url) => {
+    const input = document.getElementById('walter-address');
+    if (input && document.activeElement !== input) input.value = url || '';
+  };
+  const install = () => {
+    if (!document.body || document.getElementById('walter-browser-toolbar')) return;
+    const toolbar = document.createElement('div');
+    toolbar.id = 'walter-browser-toolbar';
+    toolbar.innerHTML = `
+      <button id="walter-back" type="button" title="Назад" aria-label="Назад">←</button>
+      <button id="walter-forward" type="button" title="Вперёд" aria-label="Вперёд">→</button>
+      <button id="walter-stop" type="button" title="Стоп" aria-label="Стоп">×</button>
+      <button id="walter-home" type="button" title="Домой" aria-label="Домой">⌂</button>
+      <form id="walter-address-form"><input id="walter-address" type="text" autocomplete="off" spellcheck="false" aria-label="Адрес страницы" /></form>`;
+    const style = document.createElement('style');
+    style.id = 'walter-browser-toolbar-style';
+    style.textContent = `
+      #walter-browser-toolbar{position:fixed;z-index:2147483647;top:0;left:0;right:0;height:44px;display:flex;align-items:center;gap:6px;padding:6px 10px;box-sizing:border-box;background:rgba(248,249,251,.98);border-bottom:1px solid #dfe2e7;font-family:system-ui,-apple-system,sans-serif;color:#20242a}
+      #walter-browser-toolbar button{width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:#30353b;font-size:19px;line-height:30px;padding:0;cursor:pointer}
+      #walter-browser-toolbar button:hover{background:#e6eaf0}
+      #walter-address-form{display:flex;flex:1;height:32px;margin:0}
+      #walter-address{width:100%;height:32px;box-sizing:border-box;border:1px solid #d5dae2;border-radius:16px;background:#fff;color:#1f2328;padding:0 14px;font:13px system-ui,-apple-system,sans-serif;outline:none}
+      #walter-address:focus{border-color:#7aa7e8;box-shadow:0 0 0 2px rgba(65,118,230,.12)}`;
+    document.body.prepend(toolbar);
+    document.body.appendChild(style);
+    document.body.style.setProperty('padding-top', '44px', 'important');
+    document.getElementById('walter-back').addEventListener('click', () => history.back());
+    document.getElementById('walter-forward').addEventListener('click', () => history.forward());
+    document.getElementById('walter-stop').addEventListener('click', () => window.stop());
+    document.getElementById('walter-home').addEventListener('click', () => { location.href = 'https://www.google.com'; });
+    document.getElementById('walter-address-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const raw = document.getElementById('walter-address').value.trim();
+      if (!raw) return;
+      if (/^(https?|file):\/\//i.test(raw)) location.href = raw;
+      else if (!/\s/.test(raw) && raw.includes('.')) location.href = 'https://' + raw;
+      else location.href = 'https://www.google.com/search?q=' + encodeURIComponent(raw);
+    });
+    window.__walterSyncAddress(location.href);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install, {once:true});
+  else install();
+})();
+"#;
+
 fn needs_home_page(uri: Option<&str>, document_mode: bool) -> bool {
     uri.is_none()
         || document_mode
@@ -205,7 +263,7 @@ fn normalize_url(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::needs_home_page;
+    use super::{needs_home_page, BROWSER_CHROME_SCRIPT};
 
     #[test]
     fn empty_browser_needs_home_page() {
@@ -225,6 +283,16 @@ mod tests {
     #[test]
     fn existing_web_page_is_not_overwritten() {
         assert!(!needs_home_page(Some("https://example.com"), false));
+    }
+
+    #[test]
+    fn webkit_toolbar_contains_navigation_and_address_controls() {
+        for id in ["walter-back", "walter-forward", "walter-stop", "walter-home", "walter-address"] {
+            assert!(BROWSER_CHROME_SCRIPT.contains(id), "missing {id}");
+        }
+        assert!(BROWSER_CHROME_SCRIPT.contains("history.back()"));
+        assert!(BROWSER_CHROME_SCRIPT.contains("history.forward()"));
+        assert!(BROWSER_CHROME_SCRIPT.contains("window.stop()"));
     }
 }
 

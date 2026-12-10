@@ -233,9 +233,14 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
 
     let terminal_button = tool_button("utilities-terminal-symbolic", "Терминал");
     let browser_button = tool_button("web-browser-symbolic", "Браузер");
-    browser_button.set_margin_end(6);
-    header.pack_end(&browser_button);
-    header.pack_end(&terminal_button);
+    header.pack_start(&terminal_button);
+    header.pack_start(&browser_button);
+    let close_button = tool_button("window-close-symbolic", "Закрыть Walter");
+    header.pack_end(&close_button);
+    close_button.connect_clicked({
+        let window = window.clone();
+        move |_| window.close()
+    });
     let conversation_controls = GtkBox::new(Orientation::Horizontal, 6);
     conversation_controls.set_overflow(gtk::Overflow::Visible);
     conversation_controls.set_halign(gtk::Align::Center);
@@ -464,15 +469,30 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     // Клики по ссылкам/файлам в чате: файл открывается в правой панели,
     // страница — во встроенном браузере, conversation link — прямое переключение.
     let conversation_sender: Rc<RefCell<Option<std::sync::mpsc::Sender<UiEvent>>>> = Rc::new(RefCell::new(None));
+    let current_conversation: Rc<RefCell<String>> = Rc::new(RefCell::new("Home".to_string()));
+    let show_full_history = Rc::new(Cell::new(false));
     let startup_home_pending = Rc::new(Cell::new(true));
     let open_link: LinkHandler = {
         let browser_panel = browser_panel.clone();
         let document_panel = document_panel.clone();
         let show_tool = show_tool.clone();
         let conversation_sender = conversation_sender.clone();
+        let current_conversation = current_conversation.clone();
+        let show_full_history = show_full_history.clone();
         let startup_home_pending = startup_home_pending.clone();
         Rc::new(move |uri: &str| {
+            if uri == "walter://history-all" {
+                show_full_history.set(true);
+                let name = current_conversation.borrow().clone();
+                if let Some(sender) = conversation_sender.borrow().clone() {
+                    std::thread::spawn(move || {
+                        let _ = backend::load_conversation(name, sender);
+                    });
+                }
+                return;
+            }
             if let Some(encoded) = uri.strip_prefix("walter://conversation/") {
+                show_full_history.set(false);
                 startup_home_pending.set(false);
                 let name = urlencoding::decode(encoded).map(|name| name.into_owned()).unwrap_or_else(|_| encoded.to_string());
                 if let Some(sender) = conversation_sender.borrow().clone() {
@@ -500,7 +520,6 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
 
     let (sender, receiver) = std::sync::mpsc::channel::<UiEvent>();
     *conversation_sender.borrow_mut() = Some(sender.clone());
-    let current_conversation: Rc<RefCell<String>> = Rc::new(RefCell::new("Home".to_string()));
     let busy_conversations: Rc<RefCell<std::collections::HashSet<String>>> = Rc::new(RefCell::new(Default::default()));
     let stream_raw = Rc::new(RefCell::new(String::new()));
     let follow_tail = Rc::new(Cell::new(true));
@@ -535,6 +554,7 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
         let scrolled_ui = scrolled_ui.clone();
         let stream_raw_ui = stream_raw_ui.clone();
         let entry_ui = entry.clone();
+        let show_full_history = show_full_history.clone();
         Rc::new(move |name: String, history: Vec<history::Entry>, busy: Option<bool>| {
             *current_conversation_ui.borrow_mut() = name.clone();
             conversation_label_ui.set_text(&name);
@@ -557,7 +577,14 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
             let scrolled_fade = scrolled_ui.clone();
             chat_fade.clear();
             chat_fade.set_visible(false);
-            render_history(&chat_fade, &history, running);
+            let visible_history = initial_history_slice(&history, show_full_history.get());
+            if visible_history.len() < history.len() {
+                chat_fade.status_bubble(&format!(
+                    "[Показать более ранние сообщения — всего {}](walter://history-all)",
+                    history.len()
+                ));
+            }
+            render_history(&chat_fade, visible_history, running);
             if name == "Новая беседа" {
                 chat_fade.status_bubble("Новая беседа. Именованная история поднимается по команде.");
             }
@@ -799,7 +826,9 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
     home_button.connect_clicked({
         let sender = sender.clone();
         let startup_home_pending = startup_home_for_button.clone();
+        let show_full_history = show_full_history.clone();
         move |_| {
+            show_full_history.set(false);
             startup_home_pending.set(false);
             let sender = sender.clone();
             std::thread::spawn(move || {
@@ -904,6 +933,16 @@ fn history_step_is_active(entries: &[history::Entry], index: usize, running: boo
     running
         && entries.iter().rposition(|entry| entry.role == "step") == Some(index)
         && !entries.iter().skip(index + 1).any(|entry| entry.role == "assistant")
+}
+
+const INITIAL_HISTORY_LIMIT: usize = 60;
+
+fn initial_history_slice(entries: &[history::Entry], show_all: bool) -> &[history::Entry] {
+    if show_all || entries.len() <= INITIAL_HISTORY_LIMIT {
+        entries
+    } else {
+        &entries[entries.len() - INITIAL_HISTORY_LIMIT..]
+    }
 }
 
 /// Рендерит всю историю в ленту без ограничений: разделитель на смену дня
@@ -1400,7 +1439,7 @@ fn install_css() {
 
 #[cfg(test)]
 mod tests {
-    use super::{history, history_step_is_active, stream_preview};
+    use super::{history, history_step_is_active, initial_history_slice, stream_preview, INITIAL_HISTORY_LIMIT};
 
     #[test]
     fn history_restore_marks_only_unfinished_last_step_active() {
@@ -1439,5 +1478,15 @@ mod tests {
     fn stream_unescapes_common_json_sequences() {
         let raw = r#"{"action":"chat","reply":"a\tb\\c\"d"}"#;
         assert_eq!(stream_preview(raw), Some("a\tb\\c\"d".to_string()));
+    }
+
+    #[test]
+    fn initial_history_is_tail_and_full_history_remains_available() {
+        let entry = |index: usize| history::Entry { role: "user".to_string(), content: index.to_string(), at: String::new() };
+        let entries: Vec<_> = (0..INITIAL_HISTORY_LIMIT + 20).map(entry).collect();
+        let tail = initial_history_slice(&entries, false);
+        assert_eq!(tail.len(), INITIAL_HISTORY_LIMIT);
+        assert_eq!(tail[0].content, "20");
+        assert_eq!(initial_history_slice(&entries, true).len(), entries.len());
     }
 }
