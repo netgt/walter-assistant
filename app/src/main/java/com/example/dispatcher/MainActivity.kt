@@ -57,6 +57,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -120,6 +121,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -128,6 +130,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import androidx.compose.ui.unit.sp
@@ -1187,14 +1190,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 onStatus = { st ->
                                     val curList = threads[key] ?: return@threadRouter
                                     val last = curList.lastOrNull() ?: return@threadRouter
-                                    threads = threads + (key to (curList.dropLast(1) + last.copy(text = st)))
+                                    threads = threads + (key to (curList.dropLast(1) + last.copy(text = st, status = true)))
                                     activeTasks = activeTasks.map { if (it.threadKey == key) it.copy(label = st) else it }
                                     streamTick++
                                 },
                                 onDelta = { d ->
                                     val curList = threads[key] ?: return@threadRouter
                                     val lastMessage = curList.lastOrNull() ?: return@threadRouter
-                                    threads = threads + (key to (curList.dropLast(1) + lastMessage.copy(text = lastMessage.text + d)))
+                                    threads = threads + (key to (curList.dropLast(1) + lastMessage.copy(text = lastMessage.text + d, status = false)))
                                     streamTick++
                                 },
                                 onReasoning = { d ->
@@ -1239,7 +1242,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 text = reply,
                                 files = resultFiles,
                                 events = cardEvents,
-                                toolsChain = usedTools.filter { it != "chat" }
+                                toolsChain = usedTools.filter { it != "chat" },
+                                status = false
                             )
                             threads = threads + (key to finalList)
                             saveThread(prefs, key, finalList)
@@ -1887,7 +1891,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             var pendingTool: String? = null
                             fun paintLine() {
                                 val body = if (replySoFar.isBlank()) lastStatus else replySoFar
-                                messages[curIdx] = messages[curIdx].copy(text = body)
+                                messages[curIdx] = messages[curIdx].copy(text = body, status = replySoFar.isBlank())
                                 streamTick++
                             }
                             val reply = router(
@@ -1984,7 +1988,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 text = reply,
                                 files = resultFiles,
                                 events = cardEvents,
-                                toolsChain = usedTools.filter { it != "chat" }
+                                toolsChain = usedTools.filter { it != "chat" },
+                                status = false
                             )
                             persist()
                             rememberText("agent", reply, "main")
@@ -5480,7 +5485,8 @@ private fun MessageRow(
             val (cleanText1, tools1) = if (m.toolsChain.isNotEmpty())
                 (legacy.first to m.toolsChain)
             else legacy
-            val thinking = streaming && (m.text.isBlank() || m.text.startsWith("Думаю"))
+            val thinking = streaming && (m.status || m.text.isBlank() || m.text.startsWith("Думаю") ||
+                m.text.startsWith("Подключаюсь") || m.text.startsWith("Жду ответ") || m.text.startsWith("Модель не ответила"))
             val blinkAlpha by rememberInfiniteTransition().animateFloat(
                 initialValue = 1f,
                 targetValue = 0.25f,
@@ -5491,7 +5497,16 @@ private fun MessageRow(
                     Modifier.size(20.dp).clip(RoundedCornerShape(6.dp)).background(DsAccent),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("W", color = DsBlue, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = Mono)
+                    Text(
+                        "W",
+                        color = DsBlue,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = Mono,
+                        textAlign = TextAlign.Center,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        modifier = Modifier.fillMaxSize().wrapContentSize(Alignment.Center)
+                    )
                 }
                 Spacer(Modifier.width(8.dp))
                 SelectionContainer {

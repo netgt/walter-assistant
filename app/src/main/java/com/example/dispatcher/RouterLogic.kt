@@ -48,7 +48,8 @@ data class Msg(
     val toolsChain: List<String> = emptyList(), // цепочка инструментов плашки (вне текста)
     val planInput: Boolean = false, // шаг ждёт инструкции пользователя, а не простое подтверждение
     val planInputText: String = "", // инструкции, введённые пользователем для выполняемого шага
-    val reasoning: String = "" // streaming reasoning_content, сворачиваемый блок в UI
+    val reasoning: String = "", // streaming reasoning_content, сворачиваемый блок в UI
+    val status: Boolean = false // текущий статус задачи, мигает только во время работы
 )
 
 /** Разобранный интент из ответа модели. */
