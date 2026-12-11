@@ -15,7 +15,7 @@ object RemoteTaskFactory {
         nowMillis: Long
     ): TaskEnvelope {
         require(query.isNotBlank()) { "Пустой запрос удалённого задания" }
-        require(target.contains('@')) { "Укажи target address устройства" }
+        require(target.contains('@')) { "Не найден email получателя для $target. Выбери alias из Remote Tasks или укажи email." }
         return TaskEnvelope(
             version = 1,
             taskId = id,

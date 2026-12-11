@@ -27,7 +27,12 @@ data class RemoteMailConfig(
     fun peerAddress(target: String): String {
         val clean = target.trim()
         if (clean.contains('@')) return clean
-        return peers.firstOrNull { it.alias.equals(clean, true) }?.address ?: clean
+        val exact = peers.firstOrNull {
+            it.alias.equals(clean, true) || it.address.substringBefore('@').equals(clean, true)
+        }
+        if (exact != null) return exact.address
+        // Один peer — естественный default: "компьютер", "desktop-lin" и т.п.
+        return if (peers.size == 1) peers.single().address else clean
     }
 
     fun toAccount(password: String): MailAccount = MailAccount(
