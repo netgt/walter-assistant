@@ -11,6 +11,12 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
 
+object VoiceTiming {
+    const val MIN_INPUT_MS = 30_000L
+    const val COMPLETE_SILENCE_MS = 4_000L
+    const val POSSIBLY_COMPLETE_SILENCE_MS = 6_000L
+}
+
 /** Чистые текстовые операции голосового ввода, тестируются на JVM. */
 object VoiceText {
     fun merge(base: String, recognized: String): String {
@@ -160,6 +166,9 @@ class VoiceInputController(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, VoiceTiming.MIN_INPUT_MS)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, VoiceTiming.COMPLETE_SILENCE_MS)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, VoiceTiming.POSSIBLY_COMPLETE_SILENCE_MS)
             // Если офлайн-пакета нет, Android использует штатный доступный сервис.
             putExtra("android.speech.extra.PREFER_OFFLINE", true)
         }

@@ -2037,7 +2037,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     }
                 }
 
-                val send: (String) -> Unit = { dispatchMessage(it) }
+                val send: (String) -> Unit = { raw ->
+                    val outgoing = eventPromptText(raw, selectedEvent)
+                    selectedEvent = null
+                    dispatchMessage(outgoing)
+                }
                 voiceSendAction = { text -> send(text) }
 
                 var shareHint by pendingShare
@@ -4295,9 +4299,19 @@ $mem
             return "Не нашёл пуш с id=$eventAt в сохранённой истории"
         }
         if (name.isBlank()) return "Не понял, какое приложение открыть"
-        val hit = packageManager.queryIntentActivities(
+        PushReply.knownPackageForLabel(name)?.let { pkg ->
+            val launch = packageManager.getLaunchIntentForPackage(pkg)
+                ?: return "MAX не найден по пакету $pkg"
+            startActivity(launch)
+            CapabilityUsage.recordLaunch(getSharedPreferences(Prefs.NAME, MODE_PRIVATE), pkg)
+            return "Открыл: MAX ($pkg)"
+        }
+        val activities = packageManager.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0
-        ).firstOrNull { it.loadLabel(packageManager).toString().contains(name, true) }
+        )
+        val hit = activities.firstOrNull { it.loadLabel(packageManager).toString().equals(name, true) }
+            ?: activities.firstOrNull { it.loadLabel(packageManager).toString().startsWith("$name ", true) }
+            ?: activities.firstOrNull { it.loadLabel(packageManager).toString().contains(name, true) }
         if (hit == null) return "Не нашёл приложение «$name» в списке"
         startActivity(packageManager.getLaunchIntentForPackage(hit.activityInfo.packageName))
         CapabilityUsage.recordLaunch(
