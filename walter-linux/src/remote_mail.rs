@@ -219,6 +219,70 @@ pub fn parse_remote_task(
     Ok(Some(task))
 }
 
+/// Разбор результата на устройстве-запросчике. Agent loop не вызывается.
+pub fn parse_remote_result(
+    raw: &[u8],
+    config: &Config,
+    _uid: u32,
+    from: &str,
+    subject: &str,
+) -> Result<Option<ResultEnvelope>, String> {
+    if !subject.starts_with("[Walter-RESULT]") || !allowed_sender(config, from) {
+        return Ok(None);
+    }
+    let parsed = mailparse::parse_mail(raw).map_err(|e| format!("MIME: {e}"))?;
+    let headers = parsed.get_headers();
+    let task_id = headers.get_first_value("X-Walter-Task-ID").unwrap_or_default();
+    let source_device = headers.get_first_value("X-Walter-Source-Device").unwrap_or_default();
+    let target_device = headers.get_first_value("X-Walter-Target-Device").unwrap_or_default();
+    if !target_device.is_empty() && target_device != config.device_id {
+        return Ok(None);
+    }
+    let task_id = if task_id.is_empty() { subject.trim_start_matches("[Walter-RESULT]").trim().to_string() } else { task_id };
+    if task_id.is_empty() {
+        return Err("Результат без task_id.".to_string());
+    }
+    let status = headers.get_first_value("X-Walter-Result-Status").unwrap_or_else(|| "succeeded".to_string());
+    let reply = crate::mail::plain_body(&parsed).trim().chars().take(60_000).collect::<String>();
+    Ok(Some(ResultEnvelope {
+        version: 1,
+        task_id,
+        source_device,
+        target_device: config.device_id.clone(),
+        status: status.clone(),
+        reply: reply.clone(),
+        error: (status != "succeeded").then_some(reply),
+        completed_at: chrono::Utc::now().to_rfc3339(),
+    }))
+}
+
+fn process_result(
+    result: ResultEnvelope,
+    pool: &Arc<Mutex<ConversationPool>>,
+    clients: &Clients,
+    queue: &Arc<Mutex<EventQueue>>,
+    store: &mut RemoteStore,
+) -> Result<(), String> {
+    let idempotency_key = format!("result:{}", result.task_id);
+    if store.find(&idempotency_key).is_some() {
+        return Ok(());
+    }
+    let reply = if result.reply.is_empty() { "Результат получен.".to_string() } else { result.reply.clone() };
+    store.upsert(RemoteTaskRecord {
+        task_id: result.task_id.clone(),
+        idempotency_key,
+        source_address: String::new(),
+        source_device: result.source_device,
+        target_device: result.target_device,
+        state: "result_received".to_string(),
+        reply: reply.clone(),
+        error: result.error,
+    });
+    store.save()?;
+    crate::backend::deliver_remote_result_event(pool, clients, queue, &result.task_id, &reply);
+    Ok(())
+}
+
 fn send_result(
     config: &Config,
     task: &RemoteTaskRecord,
@@ -341,7 +405,9 @@ fn poll_once(
     let messages = crate::mail::list(&account, "INBOX", 50)?;
     let mut store = RemoteStore::load();
     let mut processed = 0usize;
-    for head in messages.into_iter().filter(|head| !head.seen && head.subject.starts_with("[Walter]")) {
+    for head in messages.into_iter().filter(|head| {
+        !head.seen && (head.subject.starts_with("[Walter]") || head.subject.starts_with("[Walter-RESULT]"))
+    }) {
         let raw = match crate::mail::raw_by_uid(&account, "INBOX", head.uid) {
             Ok(raw) => raw,
             Err(message) => {
@@ -349,6 +415,23 @@ fn poll_once(
                 continue;
             }
         };
+        if head.subject.starts_with("[Walter-RESULT]") {
+            match parse_remote_result(&raw, config, head.uid, &head.from, &head.subject) {
+                Ok(Some(result)) => {
+                    let id = result.task_id.clone();
+                    match process_result(result, pool, clients, queue, &mut store) {
+                        Ok(()) => {
+                            let _ = crate::mail::mark_seen(&account, "INBOX", head.uid);
+                            processed += 1;
+                        }
+                        Err(message) => eprintln!("remote mail: result {id}: {message}"),
+                    }
+                }
+                Ok(None) => {}
+                Err(message) => eprintln!("remote mail: skip result uid {}: {message}", head.uid),
+            }
+            continue;
+        }
         let task = match parse_remote_task(&raw, config, head.uid, &head.from, &head.subject) {
             Ok(Some(task)) => task,
             Ok(None) => continue,
@@ -494,6 +577,17 @@ mod tests {
         let mut store = RemoteStore::default();
         store.upsert(record);
         assert_eq!(store.find("key-1").unwrap().state, "succeeded");
+    }
+
+    #[test]
+    fn parses_result_on_requester_without_agent_action() {
+        let raw = plain_mail("[Walter-RESULT] task-1", "Результат готов");
+        let result = parse_remote_result(&raw, &config(), 8, "test@example.com", "[Walter-RESULT] task-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.task_id, "task-1");
+        assert_eq!(result.reply, "Результат готов");
+        assert_eq!(result.status, "succeeded");
     }
 
     #[test]
