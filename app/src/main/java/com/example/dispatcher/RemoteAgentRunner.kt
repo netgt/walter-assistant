@@ -28,6 +28,7 @@ object RemoteAgentRunner {
         val tool = when {
             query.contains("папк", ignoreCase = true) -> "read_dirs"
             query.contains("пуш", ignoreCase = true) -> "read_pushes"
+            query.contains("смс", ignoreCase = true) -> "read_sms"
             else -> ""
         }
         val alert = AlertDef(
