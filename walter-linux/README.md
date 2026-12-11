@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.32.0 — device dictionary и выбор одного search provider:
+
+- `RemoteDevice{device_id,email}`: динамические строки с add/remove в конце «Связанные устройства», старый allowlist мигрируется;
+- список одновременно allowlist и словарь для `remote_devices`/`remote_send` по Device ID или Email;
+- `web_search` больше не вызывает всех провайдеров: селектор Yandex/DeepSeek Basic/DeepSeek Advanced выбирает только одного;
+- параметры поиска переключаются вместе с провайдером, включая заголовки групп;
+- live: каждый provider возвращает только свой source label, ошибок нет; device dictionary подтверждён; GUI screenshot;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.31.1:
 
 - новое принятое email-задание создаёт системное уведомление и persistent Home card с source_device и query;

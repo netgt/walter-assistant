@@ -130,8 +130,8 @@ pub fn remote_account(config: &Config) -> MailAccount {
 
 fn allowed_sender(config: &Config, sender: &str) -> bool {
     let sender = sender.to_lowercase();
-    config.remote_mail_allowed_senders.iter().any(|allowed| {
-        let allowed = allowed.trim().to_lowercase();
+    config.normalized_remote_devices().iter().any(|device| {
+        let allowed = device.email.trim().to_lowercase();
         !allowed.is_empty() && sender.contains(&allowed)
     })
 }
@@ -334,8 +334,8 @@ fn poll_once(
     if config.remote_mail_email.trim().is_empty() || config.remote_mail_password.is_empty() {
         return Err("remote mail: заполните Email и Password".to_string());
     }
-    if config.remote_mail_allowed_senders.is_empty() {
-        return Err("remote mail: список разрешённых отправителей пуст".to_string());
+    if config.normalized_remote_devices().is_empty() {
+        return Err("remote mail: список разрешённых устройств пуст".to_string());
     }
     let account = remote_account(config);
     let messages = crate::mail::list(&account, "INBOX", 50)?;
@@ -383,6 +383,54 @@ pub fn spawn_remote_mail_worker(
         }
         std::thread::sleep(Duration::from_secs(config.remote_mail_poll_seconds.max(10) as u64));
     });
+}
+
+/// Словарь понятных устройств для выбора цели задания.
+pub fn available_devices(config: &Config) -> Vec<crate::config::RemoteDevice> {
+    config.normalized_remote_devices()
+}
+
+/// Отправляет задание на устройство по Device ID или Email.
+pub fn send_remote_task(config: &Config, target: &str, query: &str) -> Result<String, String> {
+    if !config.remote_mail_enabled {
+        return Err("Обмен заданиями отключён в настройках.".to_string());
+    }
+    if query.trim().is_empty() {
+        return Err("remote_send: пустой запрос.".to_string());
+    }
+    let device = config
+        .normalized_remote_devices()
+        .into_iter()
+        .find(|device| device.device_id.eq_ignore_ascii_case(target) || device.email.eq_ignore_ascii_case(target))
+        .ok_or_else(|| format!("Неизвестное устройство: {target}"))?;
+    let task_id = format!("remote-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
+    let envelope = TaskEnvelope {
+        version: 1,
+        task_id: task_id.clone(),
+        idempotency_key: format!("{}:{task_id}", config.device_id),
+        source_device: config.device_id.clone(),
+        target_device: device.device_id.clone(),
+        source_address: config.remote_mail_email.clone(),
+        target_address: device.email.clone(),
+        conversation: format!("remote-{}", config.device_id),
+        query: query.to_string(),
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    let task_header = clean_header(&task_id);
+    crate::mail::send_with_headers(
+        &remote_account(config),
+        &device.email,
+        &format!("[Walter] Задание {task_id}"),
+        &serde_json::to_string_pretty(&envelope).map_err(|e| e.to_string())?,
+        &[
+            ("X-Walter-Version", "1"),
+            ("X-Walter-Task-ID", &task_header),
+            ("X-Walter-Idempotency-Key", &envelope.idempotency_key),
+            ("X-Walter-Source-Device", &config.device_id),
+            ("X-Walter-Target-Device", &device.device_id),
+        ],
+    )?;
+    Ok(task_id)
 }
 
 #[cfg(test)]

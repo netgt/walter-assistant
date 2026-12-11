@@ -25,7 +25,9 @@ pub const TOOLS_HELP: &str = r#"Доступные инструменты (де�
 - file_write: полная перезапись файла; путь — в "path", весь новый текст — в "new".
 - file_list: список файлов папки; путь папки — в "query" (пусто — домашняя папка).
 - browser_open: открыть страницу в правой панели Walter (встроенный браузер); URL — в "query".
-- web_search: веб-поиск; запрос — в "query"; выполняет все сконфигурированные провайдеры (Yandex API → DeepSeek Basic → DeepSeek Advanced), объединяет и дедуплицирует по URL, помечая источники; при недоступности всех — Википедия. В отчёте называй только источники, фактически присутствующие в ДАННЫХ текущего вызова; не добавляй провайдеры из старой истории.
+- web_search: веб-поиск; запрос — в "query"; вызывает только провайдера, выбранного в настройках: Yandex, DeepSeek Basic или DeepSeek Advanced; при недоступности — Википедия.
+- remote_devices: список разрешённых связанных устройств (Device ID + Email).
+- remote_send: отправить асинхронное задание на устройство; query — JSON {"device":"desktop-home","query":"..."} или "desktop-home|текст задания"; результат придёт позже по email.
 - fetch_url: содержимое HTTP(S)-страницы; URL — в "query"; до 200000 символов.
 - memory: показать факты памяти.
 - conversation_save: сохранить текущую беседу и весь контекст; query — имя беседы. Когда пользователь просит «запомни/сохрани беседу как …» — вызывай.
@@ -68,7 +70,7 @@ pub const TOOLS_HELP: &str = r#"Доступные инструменты (де�
 
 const CORE_ACTIONS: &[&str] = &[
     "chat", "shell_run", "file_read", "doc_sections", "doc_diff", "file_write", "file_list",
-    "browser_open", "web_search", "fetch_url", "memory", "conversation_save", "conversation_list",
+    "browser_open", "web_search", "remote_devices", "remote_send", "fetch_url", "memory", "conversation_save", "conversation_list",
     "conversation_load", "conversation_new", "conversation_workspace", "conversation_rename", "conversation_delete", "conversation_delete_all", "conversation_home", "dsh_list", "dsh_read", "dsh_import",
     "skill_add", "skill_list", "skill_edit", "skill_remove",
     "config_get", "config_set", "schedule_add", "schedule_list", "schedule_remove", "schedule_run",
@@ -205,6 +207,27 @@ fn execute_inner(action: &IntendedAction, workspace: Option<&str>) -> Result<Str
                 })
                 .collect::<Vec<_>>();
             Ok(format!("СОДЕРЖИМОЕ ПАПКИ {} ({}):\n{}", dir.display(), entries.len(), entries.join("\n")))
+        }
+        "remote_devices" => {
+            let devices = crate::remote_mail::available_devices(&crate::config::Config::load());
+            if devices.is_empty() {
+                Ok("Связанные устройства не настроены.".to_string())
+            } else {
+                Ok(devices.into_iter().map(|device| format!("{} — {}", device.device_id, device.email)).collect::<Vec<_>>().join("\n"))
+            }
+        }
+        "remote_send" => {
+            let config = crate::config::Config::load();
+            let (target, query) = if let Ok(spec) = serde_json::from_str::<serde_json::Value>(&action.query) {
+                (
+                    spec["device"].as_str().unwrap_or("").to_string(),
+                    spec["query"].as_str().unwrap_or("").to_string(),
+                )
+            } else {
+                action.query.split_once('|').map(|(target, query)| (target.trim().to_string(), query.trim().to_string())).unwrap_or_default()
+            };
+            let task_id = crate::remote_mail::send_remote_task(&config, &target, &query)?;
+            Ok(format!("Задание отправлено на {target}. task_id={task_id}. Ответ придёт по email."))
         }
         "web_search" => Ok(web_search(&action.query)?),
         "fetch_url" => Ok(fetch_url(&action.query)?),
@@ -555,6 +578,8 @@ pub fn tool_label(action: &str) -> &'static str {
         "file_write" => "Записываю файл",
         "file_list" => "Читаю папку",
         "web_search" => "Ищу в интернете",
+        "remote_devices" => "Смотрю связанные устройства",
+        "remote_send" => "Отправляю удалённое задание",
         "fetch_url" => "Читаю страницу",
         "skill_add" => "Создаю навык",
         "skill_list" => "Смотрю навыки",
@@ -836,44 +861,43 @@ fn format_search_report(query: &str, results: &[SearchResult], unavailable: &[St
     out
 }
 
-/// Веб-поиск: выполняет сразу все доступные источники (Yandex API → DeepSeek Search API →
-/// DuckDuckGo lite), объединяет и дедуплицирует по URL; ошибки одного источника не отменяют
-/// остальные. Если всё пусто/недоступно — честный фолбэк на Википедию.
+/// Веб-поиск через одного провайдера, выбранного в настройках.
 fn web_search(query: &str) -> Result<String, String> {
     let config = crate::config::Config::load();
     let mut results: Vec<SearchResult> = Vec::new();
     let mut unavailable: Vec<String> = Vec::new();
 
-    // 1. Yandex Search API — если задан ключ.
-    if !config.yandex_key.is_empty() {
-        match yandex_search(query, &config.yandex_key, &config.yandex_url) {
-            Ok(r) => results.extend(r),
-            Err(e) => unavailable.push(format!("Yandex ({e})")),
+    match config.selected_search_provider() {
+        "deepseek_basic" => {
+            if deepseek_basic_key(&config).is_empty() {
+                unavailable.push("DeepSeek Basic (нет ключа)".to_string());
+            } else {
+                match deepseek_search_basic(query, &config) {
+                    Ok(r) => results.extend(r),
+                    Err(e) => unavailable.push(format!("DeepSeek Basic ({e})")),
+                }
+            }
         }
-    } else {
-        unavailable.push("Yandex (нет yandex_key)".to_string());
-    }
-
-    // 2. DeepSeek Basic — прямой Search API без model turn.
-    let basic_key = deepseek_basic_key(&config);
-    if !basic_key.is_empty() {
-        match deepseek_search_basic(query, &config) {
-            Ok(r) => results.extend(r),
-            Err(e) => unavailable.push(format!("DeepSeek Basic ({e})")),
+        "deepseek_advanced" => {
+            if deepseek_search_key(&config).is_empty() {
+                unavailable.push("DeepSeek Advanced (нет ключа)".to_string());
+            } else {
+                match deepseek_search(query, &config) {
+                    Ok(r) => results.extend(r),
+                    Err(e) => unavailable.push(format!("DeepSeek Advanced ({e})")),
+                }
+            }
         }
-    } else {
-        unavailable.push("DeepSeek Basic (нет ключа)".to_string());
-    }
-
-    // 3. DeepSeek Advanced — Anthropic native web_search через model turn.
-    let ds_key = deepseek_search_key(&config);
-    if !ds_key.is_empty() {
-        match deepseek_search(query, &config) {
-            Ok(r) => results.extend(r),
-            Err(e) => unavailable.push(format!("DeepSeek Advanced ({e})")),
+        _ => {
+            if config.yandex_key.is_empty() {
+                unavailable.push("Yandex (нет yandex_key)".to_string());
+            } else {
+                match yandex_search(query, &config.yandex_key, &config.yandex_url) {
+                    Ok(r) => results.extend(r),
+                    Err(e) => unavailable.push(format!("Yandex ({e})")),
+                }
+            }
         }
-    } else {
-        unavailable.push("DeepSeek Advanced (нет ключа)".to_string());
     }
 
     let merged = dedup_by_url(results);
