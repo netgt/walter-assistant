@@ -6279,6 +6279,8 @@ private fun EventBlock(
     onHeaderClick: () -> Unit
 ) {
     val ctx = LocalContext.current
+    var quickActionsExpanded by remember(event.at) { mutableStateOf(false) }
+    val quickSuggestions = suggestions.ifEmpty { defaultEventSuggestions(event) }
     // «Ответить» доступен: есть ссылка из пуша, пакет или приложение находится по имени (старые пуши)
     val canReply = remember(event.at, event.pi, event.pkg, event.source) {
         event.pi != null || event.pkg != null || PushReply.packageByLabel(ctx, event.source) != null
@@ -6392,16 +6394,19 @@ private fun EventBlock(
                 if (event.kind == "telegram") {
                     RoundIconButton(R.drawable.ic_open_external, "Открыть Telegram", onClick = { cardActions.onReply(event) })
                 }
-                RoundIconButton(R.drawable.ic_actions, "Действия", onClick = onProcess)
+                RoundIconButton(R.drawable.ic_actions, "Действия", onClick = {
+                    quickActionsExpanded = !quickActionsExpanded
+                    onProcess()
+                })
             }
             if (processing) {
                 Spacer(Modifier.height(4.dp))
                 Text("Думаю", fontSize = 11.sp, color = DsHint, fontFamily = Mono)
             }
-            if (suggestions.isNotEmpty()) {
+            if (quickActionsExpanded && quickSuggestions.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    suggestions.forEach { prompt ->
+                    quickSuggestions.forEach { prompt ->
                         Box(
                             Modifier
                                 .padding(vertical = 3.dp)
