@@ -16,13 +16,15 @@ class RemoteMailWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result = try {
+        DebugLog.log("remote-mail", "worker start")
         withTimeout(8 * 60_000L) { RemoteMailRepository.sync(applicationContext) }
+        DebugLog.log("remote-mail", "worker finish")
         Result.success()
     } catch (e: Exception) {
         DebugLog.log("remote-mail", "worker ${e.javaClass.simpleName}")
         Result.success()
     } finally {
-        RemoteMailScheduler.sync(applicationContext)
+        RemoteMailScheduler.sync(applicationContext, reschedule = true)
     }
 }
 
@@ -34,7 +36,7 @@ object RemoteMailScheduler {
         .setRequiredNetworkType(NetworkType.CONNECTED)
         .build()
 
-    fun sync(context: Context) {
+    fun sync(context: Context, reschedule: Boolean = false) {
         val manager = WorkManager.getInstance(context)
         val prefs = context.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
         val config = RemoteMailSettings.load(prefs)
@@ -46,7 +48,7 @@ object RemoteMailScheduler {
             .setConstraints(constraints())
             .setInitialDelay(config.pollSeconds.toLong(), TimeUnit.SECONDS)
             .build()
-        manager.enqueueUniqueWork(PERIODIC, ExistingWorkPolicy.KEEP, next)
+        manager.enqueueUniqueWork(PERIODIC, if (reschedule) ExistingWorkPolicy.APPEND else ExistingWorkPolicy.KEEP, next)
     }
 
     fun syncNow(context: Context) {

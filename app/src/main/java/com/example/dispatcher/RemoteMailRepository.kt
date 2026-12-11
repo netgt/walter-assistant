@@ -119,7 +119,6 @@ object RemoteMailRepository {
             )
         )
         transport.markSeen(message.uid, poll.folder)
-        RemoteUi.updateResult(context, result.taskId, result.status, result.reply, result.sourceDevice)
         if (inserted) {
             EventHub.post(EventInfo(
                 "remote_result",

@@ -41,26 +41,6 @@ object RemoteUi {
         RemoteMailBus.notifyChanged()
     }
 
-    fun updateResult(context: Context, taskId: String, status: String, reply: String, sourceDevice: String) {
-        val prefs = context.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
-        val arr = runCatching { JSONArray(prefs.getString(Prefs.KEY_MESSAGES, "[]")) }.getOrDefault(JSONArray())
-        var found = false
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            if (o.optString("rid") != taskId) continue
-            o.put("t", "Walter на **$sourceDevice**\n\n${reply.ifBlank { "Удалённое задание завершилось: $status" }}")
-                .put("rst", status)
-            found = true
-            break
-        }
-        if (!found) {
-            arr.put(JSONObject().put("u", false).put("t", "Walter на **$sourceDevice**\n\n$reply")
-                .put("rid", taskId).put("rst", status))
-        }
-        prefs.edit().putString(Prefs.KEY_MESSAGES, arr.toString()).commit()
-        RemoteMailBus.notifyChanged()
-    }
-
     fun notifyResult(context: Context, taskId: String, sourceDevice: String) =
         notify(context, taskId, "Walter на $sourceDevice", "Готов результат удалённого задания")
 
