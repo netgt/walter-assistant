@@ -802,6 +802,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 }
                 // ветка, в которую сейчас отвечает основное поле ввода
                 var activeKey by remember { mutableStateOf<String?>(null) }
+                var selectedEvent by remember { mutableStateOf<EventInfo?>(null) }
                 // сигнал «новый контент внизу» — прокрутка только по нему,
                 // раскрытие/сворачивание тредов ленту не дёргает
                 var scrollSignal by remember { mutableStateOf(0) }
@@ -2837,7 +2838,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                         event = r.event,
                                         expanded = r.expanded,
                                         thread = r.thread,
-                                        highlighted = r.key == activeKey,
+                                        highlighted = r.key == activeKey || r.event == selectedEvent,
                                         streaming = isStreaming,
                                         cardActions = cardActions,
                                         onHeight = { h -> cardHeights[r.key] = h },
@@ -2846,6 +2847,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                         onProcess = { processEventSuggestion(r.event, r.key) },
                                         onSuggestion = { prompt -> input = prompt },
                                         onHeaderClick = {
+                                            selectedEvent = if (selectedEvent == r.event) null else r.event
                                             // только сворачивание/разворачивание — экран не перематываем
                                             toggleEvent(r.key)
                                         }
@@ -2986,7 +2988,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         },
                         activeLabel = activeLabel,
                         clearEnabled = activeLabel != null,
-                        onClearActive = { activeKey = null }
+                        onClearActive = { activeKey = null },
+                        selectedEvent = selectedEvent,
+                        onClearSelectedEvent = { selectedEvent = null }
                     )
                 }
                 }
@@ -6279,8 +6283,6 @@ private fun EventBlock(
     onHeaderClick: () -> Unit
 ) {
     val ctx = LocalContext.current
-    var quickActionsExpanded by remember(event.at) { mutableStateOf(false) }
-    val quickSuggestions = suggestions.ifEmpty { defaultEventSuggestions(event) }
     // «Ответить» доступен: есть ссылка из пуша, пакет или приложение находится по имени (старые пуши)
     val canReply = remember(event.at, event.pi, event.pkg, event.source) {
         event.pi != null || event.pkg != null || PushReply.packageByLabel(ctx, event.source) != null
@@ -6394,19 +6396,16 @@ private fun EventBlock(
                 if (event.kind == "telegram") {
                     RoundIconButton(R.drawable.ic_open_external, "Открыть Telegram", onClick = { cardActions.onReply(event) })
                 }
-                RoundIconButton(R.drawable.ic_actions, "Действия", onClick = {
-                    quickActionsExpanded = !quickActionsExpanded
-                    onProcess()
-                })
+                RoundIconButton(R.drawable.ic_actions, "Действия", onClick = onProcess)
             }
             if (processing) {
                 Spacer(Modifier.height(4.dp))
                 Text("Думаю", fontSize = 11.sp, color = DsHint, fontFamily = Mono)
             }
-            if (quickActionsExpanded && quickSuggestions.isNotEmpty()) {
+            if (suggestions.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    quickSuggestions.forEach { prompt ->
+                    suggestions.forEach { prompt ->
                         Box(
                             Modifier
                                 .padding(vertical = 3.dp)
@@ -6551,7 +6550,9 @@ private fun InputBar(
     onShowTools: () -> Unit,
     activeLabel: String?,
     clearEnabled: Boolean,
-    onClearActive: () -> Unit
+    onClearActive: () -> Unit,
+    selectedEvent: EventInfo? = null,
+    onClearSelectedEvent: () -> Unit = {}
 ) {
     Column(
         Modifier
@@ -6581,6 +6582,30 @@ private fun InputBar(
                             colorFilter = ColorFilter.tint(DsHint)
                         )
                     }
+                }
+            }
+        }
+        if (selectedEvent != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Событие: ${selectedEvent!!.source} — ${selectedEvent!!.title}",
+                    fontSize = 11.sp,
+                    color = DsBlue,
+                    fontFamily = Mono,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                IconButton(onClick = onClearSelectedEvent, modifier = Modifier.size(24.dp)) {
+                    Image(
+                        painterResource(R.drawable.ic_close),
+                        contentDescription = "Снять выделение",
+                        modifier = Modifier.size(14.dp),
+                        colorFilter = ColorFilter.tint(DsHint)
+                    )
                 }
             }
         }

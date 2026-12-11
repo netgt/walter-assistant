@@ -63,10 +63,17 @@ object PushReply {
         return b64.split('|').mapNotNull { b64ToPendingIntent(it) }
     }
 
+    internal fun knownPackageForLabel(label: String): String? = when (label.trim().lowercase()) {
+        "max", "макс", "max messenger", "макс мессенджер" -> "ru.oneme.app"
+        "minimax", "мини max", "мини-макс" -> "com.minimax.ai"
+        else -> null
+    }
+
     /** Пакет приложения по подписи (имени) — для старых пушей, у которых нет пакета.
      *  Сначала точное совпадение, затем нечёткое по первому слову. */
     fun packageByLabel(ctx: Context, label: String): String? {
         if (label.isBlank()) return null
+        knownPackageForLabel(label)?.let { return it }
         return runCatching {
             val pm = ctx.packageManager
             val matches = pm.queryIntentActivities(
@@ -79,9 +86,13 @@ object PushReply {
                     val first = label.trim().split(Regex("""\s+""")).firstOrNull().orEmpty().take(12)
                     matches.firstOrNull {
                         val appLabel = it.loadLabel(pm).toString()
-                        (first.length >= 3 && appLabel.contains(first, ignoreCase = true)) ||
-                            (appLabel.length >= 3 && label.contains(appLabel.take(12), ignoreCase = true))
+                        appLabel.equals(first, ignoreCase = true) || appLabel.startsWith("$first ", ignoreCase = true)
                     }?.activityInfo?.packageName
+                        ?: matches.firstOrNull {
+                            val appLabel = it.loadLabel(pm).toString()
+                            (first.length >= 3 && appLabel.contains(first, ignoreCase = true)) ||
+                                (appLabel.length >= 3 && label.contains(appLabel.take(12), ignoreCase = true))
+                        }?.activityInfo?.packageName
                 }
         }.getOrNull()
     }
