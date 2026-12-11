@@ -301,7 +301,7 @@ fn join_nonempty(parts: &[&str], sep: &str) -> String {
 /// Раскрывающаяся карточка данных: rounded surface, header-кнопка со скрытым
 /// телом и текстовый chevron, поворачивающийся при раскрытии. Визуальные стили
 /// (surface, padding, цвета) задаёт CSS классов `walter-data-card*`.
-fn disclosure_card(content: gtk::Box, body: gtk::Label) -> gtk::Box {
+fn disclosure_card(content: gtk::Box, body: gtk::Label, action: Option<(String, LinkHandler)>) -> gtk::Box {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     root.add_css_class("walter-data-card");
     root.set_halign(gtk::Align::Fill);
@@ -329,6 +329,13 @@ fn disclosure_card(content: gtk::Box, body: gtk::Label) -> gtk::Box {
     header_button.set_child(Some(&header));
 
     root.append(&header_button);
+    if let Some((link, handler)) = action {
+        let button = gtk::Button::with_label("Открыть беседу");
+        button.set_halign(gtk::Align::Start);
+        button.add_css_class("walter-tool-icon");
+        button.connect_clicked(move |_| handler(&link));
+        root.append(&button);
+    }
     root.append(&body);
 
     header_button.connect_clicked({
@@ -592,7 +599,7 @@ impl Transcript {
             body.set_text(&item.preview);
             body.set_visible(false);
 
-            self.container.append(&disclosure_card(content, body));
+            self.container.append(&disclosure_card(content, body, None));
         }
         chat_links::append_time_caption(&self.container, time);
     }
@@ -639,7 +646,7 @@ impl Transcript {
             body.set_text(&item.description);
             body.set_visible(false);
 
-            self.container.append(&disclosure_card(content, body));
+            self.container.append(&disclosure_card(content, body, None));
         }
         chat_links::append_time_caption(&self.container, time);
     }
@@ -657,19 +664,10 @@ impl Transcript {
         let body = card_label("walter-data-card-body", 21);
         body.set_text(&event.text);
         body.set_visible(false);
-        if let Some(link) = event.link.clone() {
-            let button = gtk::Button::with_label("Открыть беседу");
-            button.set_halign(gtk::Align::Start);
-            button.add_css_class("walter-tool-icon");
-            let handler = self.on_link.borrow().clone();
-            button.connect_clicked(move |_| {
-                if let Some(handler) = handler.as_ref() {
-                    handler(&link);
-                }
-            });
-            content.append(&button);
-        }
-        self.container.append(&disclosure_card(content, body));
+        let action = event.link.clone().and_then(|link| {
+            self.on_link.borrow().clone().map(|handler| (link, handler))
+        });
+        self.container.append(&disclosure_card(content, body, action));
         chat_links::append_time_caption(&self.container, time);
     }
 
