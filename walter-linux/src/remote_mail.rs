@@ -33,6 +33,8 @@ pub struct ResultEnvelope {
     pub reply: String,
     pub error: Option<String>,
     pub completed_at: String,
+    #[serde(default)]
+    pub conversation: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -43,6 +45,8 @@ struct RemoteTaskRecord {
     source_address: String,
     source_device: String,
     target_device: String,
+    #[serde(default)]
+    conversation: String,
     state: String,
     reply: String,
     error: Option<String>,
@@ -253,6 +257,7 @@ pub fn parse_remote_result(
         reply: reply.clone(),
         error: (status != "succeeded").then_some(reply),
         completed_at: chrono::Utc::now().to_rfc3339(),
+        conversation: headers.get_first_value("X-Walter-Conversation").unwrap_or_default(),
     }))
 }
 
@@ -274,12 +279,13 @@ fn process_result(
         source_address: String::new(),
         source_device: result.source_device,
         target_device: result.target_device,
+        conversation: result.conversation.clone(),
         state: "result_received".to_string(),
         reply: reply.clone(),
         error: result.error,
     });
     store.save()?;
-    crate::backend::deliver_remote_result_event(pool, clients, queue, &result.task_id, &reply);
+    crate::backend::deliver_remote_result_event(pool, clients, queue, &result.task_id, &reply, Some(&result.conversation));
     Ok(())
 }
 
@@ -300,6 +306,7 @@ fn send_result(
         reply: task.reply.clone(),
         error: task.error.clone(),
         completed_at: chrono::Utc::now().to_rfc3339(),
+        conversation: task.conversation.clone(),
     };
     let subject = format!("[Walter-RESULT] {}", clean_header(&task.task_id));
     let body = if status == "succeeded" {
@@ -309,6 +316,7 @@ fn send_result(
     };
     let task_header = clean_header(&task.task_id);
     let target_header = clean_header(&task.source_device);
+    let conversation_header = clean_header(&task.conversation);
     crate::mail::send_with_headers(
         &remote_account(config),
         &task.source_address,
@@ -320,9 +328,10 @@ fn send_result(
             ("X-Walter-Source-Device", &config.device_id),
             ("X-Walter-Target-Device", &target_header),
             ("X-Walter-Result-Status", status),
+            ("X-Walter-Conversation", &conversation_header),
         ],
     )?;
-    crate::backend::deliver_remote_result_event(pool, clients, queue, &task.task_id, &body);
+    crate::backend::deliver_remote_result_event(pool, clients, queue, &task.task_id, &body, Some(&task.conversation));
     let _ = result;
     Ok(())
 }
@@ -360,6 +369,7 @@ fn process_task(
         source_address: task.source_address.clone(),
         source_device: task.source_device.clone(),
         target_device: task.target_device.clone(),
+        conversation: task.conversation.clone(),
         state: "running".to_string(),
         reply: String::new(),
         error: None,
@@ -368,7 +378,7 @@ fn process_task(
     store.save()?;
     crate::backend::deliver_remote_task_event(pool, clients, queue, &task.source_device, &task.query);
 
-    let outcome = crate::backend::execute_remote_agent_query(pool.clone(), task.conversation.clone(), task.query.clone());
+    let outcome = crate::backend::execute_remote_agent_query(pool.clone(), task.conversation.clone(), task.query.clone(), task.source_device.clone());
     match outcome {
         Ok(reply) => {
             record.reply = reply;

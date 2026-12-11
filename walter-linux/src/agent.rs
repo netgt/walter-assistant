@@ -32,6 +32,8 @@ pub struct Agent {
     pub workspace_explicit: bool,
     pub fresh_history: bool,
     pub creation_only_switch: bool,
+    /// Внутри email remote task нельзя рекурсивно пересылать то же задание.
+    pub remote_execution: bool,
 }
 
 impl Agent {
@@ -50,6 +52,7 @@ impl Agent {
             workspace_explicit: false,
             fresh_history: false,
             creation_only_switch: false,
+            remote_execution: false,
         }
     }
 
@@ -175,6 +178,11 @@ impl Agent {
             };
             schema_repairs = 0;
             match action.action.as_str() {
+                "remote_send" if self.remote_execution => {
+                    self.msgs.push(json!({"role":"user","content":"remote_send запрещён внутри удалённого задания: не пересылай его повторно. Выполни запрос ЛОКАЛЬНО на текущем устройстве и верни результат через chat."}));
+                    status("Выполняю удалённое задание локально".to_string());
+                    continue;
+                }
                 "chat" => {
                     let reply = action.reply.trim().to_string();
                     if reply.is_empty() {

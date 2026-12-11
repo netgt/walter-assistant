@@ -651,11 +651,24 @@ impl Transcript {
         title.set_text(&event.source);
         content.append(&title);
         let subtitle = card_label("walter-data-card-subtitle", 19);
-        subtitle.set_text("Фоновое событие Walter");
+        let kind = if event.kind.trim().is_empty() { "Фоновое событие Walter" } else { event.kind.as_str() };
+        subtitle.set_text(kind);
         content.append(&subtitle);
         let body = card_label("walter-data-card-body", 21);
         body.set_text(&event.text);
         body.set_visible(false);
+        if let Some(link) = event.link.clone() {
+            let button = gtk::Button::with_label("Открыть беседу");
+            button.set_halign(gtk::Align::Start);
+            button.add_css_class("walter-tool-icon");
+            let handler = self.on_link.borrow().clone();
+            button.connect_clicked(move |_| {
+                if let Some(handler) = handler.as_ref() {
+                    handler(&link);
+                }
+            });
+            content.append(&button);
+        }
         self.container.append(&disclosure_card(content, body));
         chat_links::append_time_caption(&self.container, time);
     }

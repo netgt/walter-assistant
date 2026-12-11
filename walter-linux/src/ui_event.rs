@@ -30,6 +30,11 @@ pub struct BackgroundEventData {
     pub source: String,
     pub text: String,
     pub at: String,
+    #[serde(default)]
+    pub link: Option<String>,
+    /// Понятный тип события для subtitle карточки.
+    #[serde(default)]
+    pub kind: String,
 }
 
 /// Запросы из инструментов (поток агента) в UI (главный поток GTK).

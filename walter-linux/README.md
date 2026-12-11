@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.32.4:
+
+- remote execution создаёт отсутствующую workspace и явно передаёт local/source device context;
+- `remote_send` запрещён внутри удалённого задания, чтобы исключить recursion вместо локального выполнения;
+- результат содержит conversation header и Home card с кнопкой «Открыть беседу»;
+- карточки получили понятный kind: «Новое удалённое задание» или «Результат удалённого задания»;
+- реальный email test «покажи процессы»: succeeded, process output есть, recursion нет, remote-phone-1 link и assistant history сохранены;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.32.3:
 
 - карточки удалённых заданий и результатов сохраняют до 12 000 символов вместо 500;
