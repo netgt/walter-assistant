@@ -4,6 +4,13 @@
 
 ## Статус
 
+v0.32.5:
+
+- кнопка «Открыть беседу» вынесена из disclosure header в отдельный sibling, поэтому больше не активирует раскрытие карточки;
+- action вызывает `walter://conversation/<name>` через существующий LinkHandler;
+- live test: кнопка реально переключила окно в `remote-phone-1` с полным журналом;
+- debug hooks удалены; Privacy audit и Release core/tools/cli/SHA256.
+
 v0.32.4:
 
 - remote execution создаёт отсутствующую workspace и явно передаёт local/source device context;
