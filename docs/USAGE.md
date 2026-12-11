@@ -40,7 +40,7 @@ Walter сам выберет инструмент, получит данные �
 
 Порядок настроек: **Главный экран Android → Модель → Пуши в обычном режиме → Безопасность → Инструменты → Права**.
 
-`web_search` вызывает все настроенные провайдеры: **Yandex Cloud Search API v2 → DeepSeek Basic → DeepSeek Advanced**. DDG не используется. Basic — прямой `/v1/tools/search` с URL/key/count; Advanced — `/anthropic/v1/messages` с `web_search_20250305`, URL/key/model/max_uses. Ошибка одного источника не отменяет остальные, URL дедуплицируются с объединением источников. Википедия — только fallback при пустом общем результате. Подробнее: [SEARCH.md](SEARCH.md).
+`web_search` использует **один выбранный провайдер**: **Yandex Cloud Search API v2**, **DeepSeek Basic** или **DeepSeek Advanced**. Выбор делается через «Настройки → Веб-поиск → Провайдер поиска»; параметры на экране зависят от выбора. Basic — прямой `/v1/tools/search` с URL/key/count; Advanced — `/anthropic/v1/messages` с `web_search_20250305`, URL/key/model/max_uses. DDG и параллельный запуск всех провайдеров не используются. Википедия — только fallback при пустом результате. Подробнее: [SEARCH.md](SEARCH.md).
 
 ## 2. Многошаговые планы: разделитель `->`
 
@@ -212,6 +212,16 @@ Walter вызовет `finance_learn` и сохранит правило с як
 - Отправка требует подтверждения: при включённой биометрии — один сканер, иначе текстовое «подтверди». Инструмент не отправляет без подтверждения.
 - В настройках аккаунта задаются **IMAP** (чтение) и **SMTP** (отправка) сервер:порт, логин и пароль приложения. Если SMTP не задан, используется сервер из IMAP (`imap.* → smtp.*`), порт 465.
 
+## 12.1 Remote Tasks Android ↔ Linux
+
+В отдельном разделе **Remote Tasks после «Безопасность»** задаются **Device ID, Email, Password, IMAP server:port, SMTP server:port и период опроса**. Это самостоятельный аккаунт, не связанный с обычными MailAccounts. Пароль хранится отдельно в SecurePrefs.
+
+Список **«Разрешённые отправители и алиасы»** состоит из редактируемых пар `alias → email` с добавлением и удалением. Alias можно использовать как получателя `remote_task`; `targetDevice` передаётся отдельно от email.
+
+Команда `remote_task` принимает JSON `target`, `targetDevice`, `query`, `conversation?` и требует `ask_confirm` + `confirmed=true`. Задание сохраняется в `walter_remote.db` и отправляется через SMTP из outbox. Обычный `mail_send` для Remote Tasks не используется.
+
+Входящие задания выполняются headless через BackgroundToolRunner. Входящее задание и результат создают push-style карточки через EventHub; результат также даёт системное уведомление. Дедупликация — по Remote DB `task_id`, IMAP UIDVALIDITY+UID и Message-ID, без зависимости от Seen.
+
 ## 13. `fetch_browser` и Telegram WebView
 
 `fetch_url` остаётся чистым HTTP/HTTPS GET. Для JS-страниц используется отдельный `fetch_browser` на Android WebView.
@@ -261,6 +271,7 @@ Walter сам извлекает параметры, сохраняет ссыл
 | Инструмент | Что делает |
 |---|---|
 | `tg_chats` | список чатов/групп/каналов: id, тип, непрочитанные, последнее сообщение |
+| `tg_refresh` | принудительная свежая история: новый TDLib client с `useMessageDatabase=false` на той же сессии; для последних постов предпочтителен |
 | `tg_history` | история чата по id/@username/названию (до 100 сообщений, пагинация); карточки в чате; у вложений — fileId |
 | `tg_send` | отправка текста; **только после ask_confirm и текстового «подтверди»** |
 | `tg_send_file` | отправка локального файла с подписью; **только после подтверждения** |

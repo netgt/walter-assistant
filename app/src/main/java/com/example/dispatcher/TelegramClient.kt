@@ -187,8 +187,38 @@ object TelegramClient {
     }
 
     suspend fun history(ctx: Context, reference: String, count: Int = 20): History {
-        val td = ready(ctx)
+        return historyWithClient(ready(ctx), reference, count)
+    }
+
+    /** Явный refresh: новый TDLib client без message DB на той же авторизованной сессии. */
+    suspend fun freshHistory(ctx: Context, reference: String, count: Int = 20): History {
+        TelegramAuth.closeForRefresh()
+        val td = TdClient(
+            filesDir = ctx.filesDir.absolutePath + "/tdlib",
+            apiId = BuildConfig.TG_API_ID,
+            apiHash = BuildConfig.TG_API_HASH,
+            useMessageDatabase = false
+        )
+        return try {
+            td.init()
+            td.awaitInit()
+            TelegramAuth.observeCarrier(ctx, td)
+            td.send(TdApi.SetOption("online", TdApi.OptionValueBoolean(true)))
+            td.send(TdApi.SetNetworkType(TdApi.NetworkTypeOther()))
+            kotlinx.coroutines.delay(5_000)
+            val auth = td.send(TdApi.GetAuthorizationState())
+            if (auth !is TdApi.AuthorizationStateReady) error("Telegram не авторизован")
+            observe(td)
+            historyWithClient(td, reference, count)
+        } finally {
+            runCatching { td.close() }
+            TelegramAuth.refresh(ctx)
+        }
+    }
+
+    private suspend fun historyWithClient(td: TdClient, reference: String, count: Int): History {
         val chat = resolveChat(td, reference)
+        DebugLog.log("tg-history", "resolved chat=${chat.id} lastMessageDate=${chat.lastMessage?.date}")
         val target = count.coerceIn(1, 100)
         val collected = LinkedHashMap<Long, TdApi.Message>()
         var cursor = 0L
@@ -196,6 +226,7 @@ object TelegramClient {
         while (collected.size < target && noProgress < 2) {
             val raw = td.send(TdApi.GetChatHistory(chat.id, cursor, 0, target - collected.size, false))
             val page = raw.messages.orEmpty()
+            DebugLog.log("tg-history", "chat=${chat.id} cursor=$cursor count=${page.size} first=${page.firstOrNull()?.date} last=${page.lastOrNull()?.date}")
             if (page.isEmpty()) break
             val before = collected.size
             page.forEach { collected[it.id] = it }

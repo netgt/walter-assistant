@@ -58,7 +58,7 @@ object TelegramAuth {
         }.getOrNull()
     }
 
-    private fun observeCarrier(ctx: Context, td: TdClient) {
+    internal fun observeCarrier(ctx: Context, td: TdClient) {
         scope.launch {
             td.updates.collect { update ->
                 when (update) {
@@ -135,6 +135,14 @@ object TelegramAuth {
 
     fun refresh(ctx: Context) {
         ensureClient(ctx)
+    }
+
+    @Synchronized
+    fun closeForRefresh() {
+        client?.close()
+        client = null
+        TelegramClient.reset()
+        TelegramWebProxyCarrier.closeAll()
     }
 
     /** Общий TDLib-клиент для чатов/файлов; инициализация и авторизация остаются здесь. */

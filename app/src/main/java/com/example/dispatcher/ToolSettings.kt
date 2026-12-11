@@ -48,18 +48,25 @@ object ToolSettings {
             cards += ToolCardView(id, listOf(ToolSetting("Описание", desc)) + settings, addForm)
         }
         fun settingsFor(id: String): List<ToolSetting> = when (id) {
-            "web_search" -> listOf(
-                ToolSetting("Движки", "Yandex + DeepSeek Basic + DeepSeek Advanced (все настроенные)"),
-                ToolSetting("Yandex Search Key", yandexKey.ifBlank { "(не задан)" }, "search.key"),
-                ToolSetting("Yandex Search URL", SearchProviders.normalizeYandexUrl(yandexUrl), "search.url"),
-                ToolSetting("Deepseek Search Basic URL", deepseekBasicUrl.ifBlank { SearchProviders.BASIC_DEFAULT }, "search.basic.url"),
-                ToolSetting("Deepseek Search Basic Key", deepseekBasicKey.ifBlank { "(fallback к Advanced/общему)" }, "search.basic.key"),
-                ToolSetting("Deepseek Search Basic Count", deepseekBasicCount.toString(), "search.basic.count"),
-                ToolSetting("Deepseek Search Advanced URL", deepseekSearchUrl.ifBlank { SearchProviders.ADVANCED_DEFAULT }, "search.deepseek.url"),
-                ToolSetting("Deepseek Search Advanced Key", deepseekSearchKey.ifBlank { "(fallback к общему API)" }, "search.deepseek.key"),
-                ToolSetting("Deepseek Search Advanced Uses", deepseekSearchMaxUses.toString(), "search.deepseek.max_uses"),
-                ToolSetting("Deepseek Search Advanced Model", deepseekSearchModel.ifBlank { "deepseek-v4-flash" }, "search.deepseek.model")
-            )
+            "web_search" -> buildList {
+                when (searchProvider) {
+                    "basic" -> {
+                        add(ToolSetting("Deepseek Search Basic URL", deepseekBasicUrl.ifBlank { SearchProviders.BASIC_DEFAULT }, "search.basic.url"))
+                        add(ToolSetting("Deepseek Search Basic Key", deepseekBasicKey.ifBlank { "(fallback к Advanced/общему)" }, "search.basic.key"))
+                        add(ToolSetting("Deepseek Search Basic Count", deepseekBasicCount.toString(), "search.basic.count"))
+                    }
+                    "advanced" -> {
+                        add(ToolSetting("Deepseek Search Advanced URL", deepseekSearchUrl.ifBlank { SearchProviders.ADVANCED_DEFAULT }, "search.deepseek.url"))
+                        add(ToolSetting("Deepseek Search Advanced Key", deepseekSearchKey.ifBlank { "(fallback к общему API)" }, "search.deepseek.key"))
+                        add(ToolSetting("Deepseek Search Advanced Uses", deepseekSearchMaxUses.toString(), "search.deepseek.max_uses"))
+                        add(ToolSetting("Deepseek Search Advanced Model", deepseekSearchModel.ifBlank { "deepseek-v4-flash" }, "search.deepseek.model"))
+                    }
+                    else -> {
+                        add(ToolSetting("Yandex Search Key", yandexKey.ifBlank { "(не задан)" }, "search.key"))
+                        add(ToolSetting("Yandex Search URL", SearchProviders.normalizeYandexUrl(yandexUrl), "search.url"))
+                    }
+                }
+            }
             "geocode", "reverse_geocode", "distance" -> listOf(
                 ToolSetting("Ключ геокодера", geoKey.ifBlank { "(не задан)" }, "geo.key"),
                 ToolSetting("URL геокодера", geoUrl.ifBlank { "(по умолчанию)" }, "geo.url")

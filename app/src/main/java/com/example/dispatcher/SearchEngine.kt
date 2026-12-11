@@ -13,7 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 
-/** Yandex v2 + DeepSeek Basic + Advanced; каждый настроенный провайдер вызывается всегда. */
+/** Один выбранный провайдер: Yandex / DeepSeek Basic / DeepSeek Advanced. */
 object SearchEngine {
     suspend fun search(
         context: Context,
@@ -30,12 +30,16 @@ object SearchEngine {
             .ifBlank { advancedKey }
         val hits = mutableListOf<SearchHit>()
         val unavailable = mutableListOf<String>()
+        val selectedProvider = when (prefs.getString(Prefs.KEY_SEARCH_PROVIDER, "yandex")) {
+            "basic", "advanced" -> prefs.getString(Prefs.KEY_SEARCH_PROVIDER, "yandex")
+            else -> "yandex"
+        }
         val searchStarted = System.currentTimeMillis()
         DebugLog.log("search-start", "запуск провайдеров")
 
         val yandexKey = SecurePrefs.read(context, prefs, Prefs.KEY_YANDEX_KEY, "").trim()
-        if (yandexKey.isBlank()) unavailable += "Yandex (нет ключа)"
-        else {
+        if (selectedProvider == "yandex" && yandexKey.isBlank()) unavailable += "Yandex (нет ключа)"
+        else if (selectedProvider == "yandex") {
             onEngine("Ищу в Яндексе…")
             val stepStarted = System.currentTimeMillis()
             runCatching { yandex(query, yandexKey, prefs.getString(Prefs.KEY_YANDEX_URL, "").orEmpty(), client) }
@@ -48,8 +52,8 @@ object SearchEngine {
         }
 
         val basicUrl = prefs.getString(Prefs.KEY_DEEPSEEK_BASIC_URL, SearchProviders.BASIC_DEFAULT).orEmpty()
-        if (basicKey.isBlank()) unavailable += "DeepSeek Basic (нет ключа)"
-        else {
+        if (selectedProvider == "basic" && basicKey.isBlank()) unavailable += "DeepSeek Basic (нет ключа)"
+        else if (selectedProvider == "basic") {
             onEngine("Ищу через DeepSeek Basic…")
             val stepStarted = System.currentTimeMillis()
             val count = prefs.getInt(Prefs.KEY_DEEPSEEK_BASIC_COUNT, 10).coerceAtLeast(1)
@@ -63,8 +67,8 @@ object SearchEngine {
         }
 
         val advancedUrl = prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_URL, SearchProviders.ADVANCED_DEFAULT).orEmpty()
-        if (advancedKey.isBlank()) unavailable += "DeepSeek Advanced (нет ключа)"
-        else {
+        if (selectedProvider == "advanced" && advancedKey.isBlank()) unavailable += "DeepSeek Advanced (нет ключа)"
+        else if (selectedProvider == "advanced") {
             onEngine("Ищу через DeepSeek Advanced…")
             val stepStarted = System.currentTimeMillis()
             val model = prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_MODEL, "deepseek-v4-flash").orEmpty()

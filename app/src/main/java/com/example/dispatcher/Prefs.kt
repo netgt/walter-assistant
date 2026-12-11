@@ -55,4 +55,6 @@ object Prefs {
     const val KEY_PUSH_ALLOWED_PACKAGES = "push_allowed_packages"
     const val KEY_DISK_TOKEN = "disk_token"
     const val KEY_DISK_ACCOUNTS = "disk_accounts"
+    const val KEY_REMOTE_MAIL_CONFIG = "remote_mail_config"
+    const val KEY_REMOTE_MAIL_PASSWORD = "remote_mail_password"
 }
