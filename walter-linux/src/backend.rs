@@ -395,6 +395,11 @@ fn deliver_walter_task_event(
     );
 }
 
+/// Карточка удалённого события сохраняет полный длинный текст, а не короткий preview.
+fn remote_card_text(text: &str) -> String {
+    text.trim().chars().take(12_000).collect()
+}
+
 /// Новое удалённое email-задание: notification + persistent Home card.
 pub fn deliver_remote_task_event(
     pool: &Arc<Mutex<ConversationPool>>,
@@ -403,7 +408,7 @@ pub fn deliver_remote_task_event(
     source_device: &str,
     query: &str,
 ) {
-    let preview = query.trim().chars().take(500).collect::<String>();
+    let preview = remote_card_text(query);
     deliver_walter_task_event(
         pool,
         clients,
@@ -420,7 +425,7 @@ pub fn deliver_remote_result_event(
     task_id: &str,
     reply: &str,
 ) {
-    let preview = reply.trim().chars().take(500).collect::<String>();
+    let preview = remote_card_text(reply);
     deliver_walter_task_event(
         pool,
         clients,
@@ -1127,5 +1132,11 @@ mod tests {
         assert!(read_line(&mut origin_reader).unwrap().is_some());
         subscriber_reader.get_ref().set_nonblocking(true).unwrap();
         assert!(read_line(&mut subscriber_reader).is_err());
+    }
+
+    #[test]
+    fn remote_cards_keep_long_text() {
+        let text = "x".repeat(13_000);
+        assert_eq!(remote_card_text(&text).chars().count(), 12_000);
     }
 }
