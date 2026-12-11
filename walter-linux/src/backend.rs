@@ -420,15 +420,17 @@ pub fn deliver_remote_task_event(
     queue: &Arc<Mutex<EventQueue>>,
     source_device: &str,
     query: &str,
+    conversation: &str,
 ) {
     let preview = remote_card_text(query);
+    let link = Some(format!("walter://conversation/{}", urlencoding::encode(conversation)));
     deliver_background_event(
         pool,
         clients,
         queue,
         format!("[Удалённое задание от {source_device}]\n{preview}"),
         "Новое удалённое задание",
-        None,
+        link,
     );
 }
 
@@ -775,6 +777,9 @@ fn run_query_on_daemon(
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
+    let snapshot_for_steps = agent.lock().unwrap_or_else(|e| e.into_inner()).snapshot_for_resume();
+    let workspace_for_steps = agent.lock().unwrap_or_else(|e| e.into_inner()).workspace.clone();
+    let workspace_explicit_for_steps = agent.lock().unwrap_or_else(|e| e.into_inner()).workspace_explicit;
     let result = runtime.block_on(async {
         let mut guard = agent.lock().unwrap_or_else(|e| e.into_inner());
         let status = {
@@ -782,6 +787,8 @@ fn run_query_on_daemon(
             let clients = clients.clone();
             let conversation = conversation.clone();
             let live_history = live_history.clone();
+            let snapshot_for_steps = snapshot_for_steps.clone();
+            let workspace_for_steps = workspace_for_steps.clone();
             move |text: String| {
                 if text == "step" || text.starts_with("tool:") {
                     let title = text.strip_prefix("tool:").map(|action| crate::tools::tool_label(action)).unwrap_or("Думаю");
@@ -790,6 +797,14 @@ fn run_query_on_daemon(
                         content: title.to_string(),
                         at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
                     });
+                    let entries = live_history.lock().unwrap_or_else(|e| e.into_inner()).entries.clone();
+                    let _ = crate::conversations::ConversationStore::new().save_with_workspace(
+                        &conversation,
+                        snapshot_for_steps.clone(),
+                        entries,
+                        &workspace_for_steps,
+                        workspace_explicit_for_steps,
+                    );
                 }
                 if text.starts_with("Поток модели прерван") {
                     eprintln!("walterd: {conversation}: {text}");
@@ -947,13 +962,40 @@ pub fn execute_remote_agent_query(
     conversation: String,
     query: String,
     source_device: String,
+    clients: Clients,
 ) -> Result<String, String> {
     let config = crate::config::Config::load();
     let local_device = config.device_id.clone();
     let agent = pool.lock().unwrap_or_else(|e| e.into_inner()).agent(&conversation);
     let workspace = agent.lock().unwrap_or_else(|e| e.into_inner()).workspace.clone();
     std::fs::create_dir_all(&workspace).map_err(|e| format!("remote workspace: {e}"))?;
-    agent.lock().unwrap_or_else(|e| e.into_inner()).remote_execution = true;
+    let live_history = pool.lock().unwrap_or_else(|e| e.into_inner()).live_history(&conversation);
+    {
+        let mut guard = agent.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remote_execution = true;
+        let needs_marker = guard.history.entries.last().map(|entry| entry.role != "step" || entry.content != "Получено удалённое задание").unwrap_or(true);
+        if needs_marker {
+            guard.history.entries.push(crate::history::Entry {
+                role: "step".to_string(),
+                content: "Получено удалённое задание".to_string(),
+                at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
+            });
+            live_history.lock().unwrap_or_else(|e| e.into_inner()).entries.push(crate::history::Entry {
+                role: "step".to_string(),
+                content: "Получено удалённое задание".to_string(),
+                at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
+            });
+        }
+        let entries = live_history.lock().unwrap_or_else(|e| e.into_inner()).entries.clone();
+        let _ = crate::conversations::ConversationStore::new().save_with_workspace(
+            &conversation,
+            guard.snapshot_for_resume(),
+            entries,
+            &workspace,
+            guard.workspace_explicit,
+        );
+    }
+    broadcast_subscribers(&clients, UiEvent::BusyState { conversation: conversation.clone(), busy: true });
     let query = format!(
         "УДАЛЁННОЕ ЗАДАНИЕ от {source_device}. Выполняй ЛОКАЛЬНО на устройстве {local_device}. Не пересылай это задание через remote_send. После выполнения верни обычный chat с результатом.\n\nЗапрос:\n{query}"
     );
@@ -983,7 +1025,6 @@ pub fn execute_remote_agent_query(
         }
         let _ = sender.send(Err("Agent loop завершился без финального ответа.".to_string()));
     });
-    let clients: Clients = Arc::new(Mutex::new(Vec::new()));
     let result = run_query_on_daemon(query, conversation, writer, pool, clients, false);
     let result = match result {
         Err(message) => Err(message),
