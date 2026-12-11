@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.32.6:
+
+- remote conversation сохраняется сразу при принятии; initial card уже содержит «Открыть беседу»;
+- snapshot записывается на каждом новом step/tool, а не только после финального ответа;
+- store сохраняет query: running после рестарта продолжается один раз, старая запись без query завершается ошибкой;
+- live: recovery results=2, RECOVERY_STATE=succeeded, ATTEMPTED=true, IMMEDIATE_MARKER=true, initial card link подтверждена;
+- OOM диагностирован: system RAM 27.2/29.1GB и swap 26.2/29.1GB >90%, backend peak 16GB+11.6GB swap; после исправлений OOM не повторился;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.32.5:
 
 - кнопка «Открыть беседу» вынесена из disclosure header в отдельный sibling, поэтому больше не активирует раскрытие карточки;

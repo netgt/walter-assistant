@@ -47,6 +47,10 @@ struct RemoteTaskRecord {
     target_device: String,
     #[serde(default)]
     conversation: String,
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    recovery_attempted: bool,
     state: String,
     reply: String,
     error: Option<String>,
@@ -280,6 +284,8 @@ fn process_result(
         source_device: result.source_device,
         target_device: result.target_device,
         conversation: result.conversation.clone(),
+        query: String::new(),
+        recovery_attempted: true,
         state: "result_received".to_string(),
         reply: reply.clone(),
         error: result.error,
@@ -336,6 +342,40 @@ fn send_result(
     Ok(())
 }
 
+fn execute_record(
+    pool: &Arc<Mutex<ConversationPool>>,
+    clients: &Clients,
+    queue: &Arc<Mutex<EventQueue>>,
+    config: &Config,
+    mut record: RemoteTaskRecord,
+    store: &mut RemoteStore,
+) -> Result<(), String> {
+    let outcome = crate::backend::execute_remote_agent_query(
+        pool.clone(),
+        record.conversation.clone(),
+        record.query.clone(),
+        record.source_device.clone(),
+        clients.clone(),
+    );
+    match outcome {
+        Ok(reply) => {
+            record.reply = reply;
+            record.error = None;
+        }
+        Err(message) => {
+            record.reply = message.clone();
+            record.error = Some(message.chars().take(500).collect());
+        }
+    }
+    record.state = "pending".to_string();
+    store.upsert(record.clone());
+    store.save()?;
+    send_result(config, &record, pool, clients, queue)?;
+    record.state = if record.error.is_some() { "failed".to_string() } else { "succeeded".to_string() };
+    store.upsert(record);
+    store.save()
+}
+
 fn process_task(
     pool: &Arc<Mutex<ConversationPool>>,
     clients: &Clients,
@@ -346,14 +386,9 @@ fn process_task(
 ) -> Result<(), String> {
     if let Some(existing) = store.find(&task.idempotency_key) {
         if existing.state == "running" {
-            let mut recovered = existing;
-            recovered.state = "pending".to_string();
-            recovered.reply = "Предыдущий worker был остановлен до формирования результата. Задание не выполняется повторно автоматически.".to_string();
-            recovered.error = Some("worker restarted before completion".to_string());
-            send_result(config, &recovered, pool, clients, queue)?;
-            recovered.state = "failed".to_string();
-            store.upsert(recovered);
-            store.save()?;
+            // Дубликат во время текущего выполнения игнорируется; recovery выполняется
+            // только один раз при старте worker, а не по новому письму.
+            return Ok(());
         } else if existing.state == "pending" {
             send_result(config, &existing, pool, clients, queue)?;
             let mut completed = existing;
@@ -370,33 +405,17 @@ fn process_task(
         source_device: task.source_device.clone(),
         target_device: task.target_device.clone(),
         conversation: task.conversation.clone(),
+        query: task.query.clone(),
+        recovery_attempted: false,
         state: "running".to_string(),
         reply: String::new(),
         error: None,
     };
     store.upsert(record.clone());
     store.save()?;
-    crate::backend::deliver_remote_task_event(pool, clients, queue, &task.source_device, &task.query);
+    crate::backend::deliver_remote_task_event(pool, clients, queue, &task.source_device, &task.query, &task.conversation);
 
-    let outcome = crate::backend::execute_remote_agent_query(pool.clone(), task.conversation.clone(), task.query.clone(), task.source_device.clone());
-    match outcome {
-        Ok(reply) => {
-            record.reply = reply;
-            record.error = None;
-        }
-        Err(message) => {
-            record.reply = message.clone();
-            record.error = Some(message.chars().take(500).collect());
-        }
-    }
-    record.state = "pending".to_string();
-    store.upsert(record.clone());
-    store.save()?;
-
-    send_result(config, &record, pool, clients, queue)?;
-    record.state = if record.error.is_some() { "failed".to_string() } else { "succeeded".to_string() };
-    store.upsert(record);
-    store.save()
+    execute_record(pool, clients, queue, config, record, store)
 }
 
 fn poll_once(
@@ -462,19 +481,53 @@ fn poll_once(
     Ok(processed)
 }
 
+fn recover_running_tasks(
+    pool: &Arc<Mutex<ConversationPool>>,
+    clients: &Clients,
+    queue: &Arc<Mutex<EventQueue>>,
+    config: &Config,
+) {
+    let mut store = RemoteStore::load();
+    let running: Vec<RemoteTaskRecord> = store.tasks.iter().filter(|task| task.state == "running").cloned().collect();
+    for mut record in running {
+        if !record.query.trim().is_empty() && !record.recovery_attempted {
+            record.recovery_attempted = true;
+            store.upsert(record.clone());
+            if store.save().is_ok() {
+                let _ = execute_record(pool, clients, queue, config, record, &mut store);
+            }
+            continue;
+        }
+        record.state = "pending".to_string();
+        record.reply = "Предыдущий worker был остановлен до формирования результата; сохранённого query для безопасного продолжения нет.".to_string();
+        record.error = Some("worker restarted before completion".to_string());
+        if send_result(config, &record, pool, clients, queue).is_ok() {
+            record.state = "failed".to_string();
+            store.upsert(record);
+            let _ = store.save();
+        }
+    }
+}
+
 pub fn spawn_remote_mail_worker(
     pool: Arc<Mutex<ConversationPool>>,
     clients: Clients,
     queue: Arc<Mutex<EventQueue>>,
 ) {
-    std::thread::spawn(move || loop {
+    std::thread::spawn(move || {
         let config = Config::load();
         if config.remote_mail_enabled {
-            if let Err(message) = poll_once(&pool, &clients, &queue, &config) {
-                eprintln!("remote mail: {message}");
-            }
+            recover_running_tasks(&pool, &clients, &queue, &config);
         }
-        std::thread::sleep(Duration::from_secs(config.remote_mail_poll_seconds.max(10) as u64));
+        loop {
+            let config = Config::load();
+            if config.remote_mail_enabled {
+                if let Err(message) = poll_once(&pool, &clients, &queue, &config) {
+                    eprintln!("remote mail: {message}");
+                }
+            }
+            std::thread::sleep(Duration::from_secs(config.remote_mail_poll_seconds.max(10) as u64));
+        }
     });
 }
 
