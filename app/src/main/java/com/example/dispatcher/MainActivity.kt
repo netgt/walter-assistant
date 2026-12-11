@@ -5,6 +5,7 @@ import com.example.dispatcher.BuildConfig
 import android.Manifest
 import android.content.Intent
 import android.graphics.BitmapFactory
+import androidx.core.graphics.drawable.toBitmap
 import android.widget.Toast
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -6247,6 +6248,23 @@ private fun RoundIconButton(
 }
 
 @Composable
+private fun EventAppIcon(pkg: String?) {
+    if (pkg.isNullOrBlank()) return
+    val ctx = LocalContext.current
+    val icon = remember(pkg) {
+        runCatching { ctx.packageManager.getApplicationIcon(pkg).toBitmap(48, 48) }.getOrNull()
+    }
+    if (icon != null) {
+        Image(
+            bitmap = icon.asImageBitmap(),
+            contentDescription = null,
+            modifier = Modifier.size(20.dp).clip(RoundedCornerShape(5.dp))
+        )
+        Spacer(Modifier.width(6.dp))
+    }
+}
+
+@Composable
 private fun EventBlock(
     event: EventInfo,
     expanded: Boolean,    thread: List<Msg>,
@@ -6281,6 +6299,7 @@ private fun EventBlock(
             .padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            EventAppIcon(event.pkg)
             val (tagBg, tagFg) = when (event.kind) {
                 "sms" -> Color(0xFFE3F2E5) to Color(0xFF2F7A4D)
                 "push" -> Color(0xFFFCE9DE) to Color(0xFF8C4E2D)
