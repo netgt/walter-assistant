@@ -61,8 +61,13 @@ object RemoteUi {
         RemoteMailBus.notifyChanged()
     }
 
-    fun notifyResult(context: Context, taskId: String, sourceDevice: String) {
-        if (LauncherMode.isDefaultHome(context)) return
+    fun notifyResult(context: Context, taskId: String, sourceDevice: String) =
+        notify(context, taskId, "Walter на $sourceDevice", "Готов результат удалённого задания")
+
+    fun notifyIncomingTask(context: Context, taskId: String, sourceDevice: String) =
+        notify(context, taskId, "Walter на $sourceDevice", "Новое удалённое задание на исполнение")
+
+    private fun notify(context: Context, taskId: String, title: String, text: String) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         runCatching {
             nm.createNotificationChannel(NotificationChannel("walter_watch", "Умные алерты Walter", NotificationManager.IMPORTANCE_DEFAULT))
@@ -76,13 +81,15 @@ object RemoteUi {
         )
         val notification = Notification.Builder(context, "walter_watch")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Walter на $sourceDevice")
-            .setContentText("Готов результат удалённого задания")
+            .setContentTitle(title)
+            .setContentText(text)
             .setContentIntent(pi)
             .setAutoCancel(true)
             .setColorized(true)
             .setColor(0xFF3B5F9E.toInt())
             .build()
         runCatching { nm.notify("remote-$taskId", taskId.hashCode(), notification) }
+            .onSuccess { DebugLog.log("remote-notify", "shown $taskId") }
+            .onFailure { DebugLog.log("remote-notify", "failed ${it.javaClass.simpleName}") }
     }
 }

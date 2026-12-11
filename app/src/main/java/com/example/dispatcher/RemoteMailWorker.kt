@@ -46,7 +46,7 @@ object RemoteMailScheduler {
             .setConstraints(constraints())
             .setInitialDelay(config.pollSeconds.toLong(), TimeUnit.SECONDS)
             .build()
-        manager.enqueueUniqueWork(PERIODIC, ExistingWorkPolicy.REPLACE, next)
+        manager.enqueueUniqueWork(PERIODIC, ExistingWorkPolicy.KEEP, next)
     }
 
     fun syncNow(context: Context) {

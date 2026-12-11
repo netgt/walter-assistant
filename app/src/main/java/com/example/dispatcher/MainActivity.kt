@@ -174,10 +174,10 @@ private const val MAX_MODEL_STEPS = 100
 private const val YANDEX_SEARCH_URL = "https://searchapi.api.cloud.yandex.net/v2/web/search"
 /** Действия чтения данных — исполняются локально, результат возвращается модели. */
 /** Описание инструмента чтения: id, статус в чате, описание для хелпа. */
-private data class ToolDesc(val id: String, val status: String, val desc: String)
+internal data class ToolDesc(val id: String, val status: String, val desc: String)
 
 /** Единый реестр инструментов: набор, статусы и хелп строятся из одного списка. */
-private val READ_TOOLS = listOf(
+internal val READ_TOOLS = listOf(
     ToolDesc("read_sms", "Читаю SMS…", "последние SMS: отправитель, текст, время; сначала применяются пользовательские правила finance_learn, затем сырой текст модели; query — необязательный фильтр"),
     ToolDesc("finance_learn", "Запоминаю правило SMS…", "обучение парсингу банковской SMS на примере пользователя; query JSON: sender, sample, signature и поля amount/balance/category/card/merchant/operation с after/before или фиксированным значением"),
     ToolDesc("finance_rules", "Показываю правила SMS…", "список пользовательских правил парсинга банковских SMS; query пусто — список, 'delete ID' — удалить правило, 'reset' — удалить все"),
@@ -2142,6 +2142,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             RemoteMailScheduler.sync(applicationContext)
                             DebugLog.log("remote-mail", "debug config saved")
                         }
+                    }
+                    if (intent.getBooleanExtra("e2e_remote_forget_legacy", false) && BuildConfig.DEBUG) {
+                        intent.removeExtra("e2e_remote_forget_legacy")
+                        val remoteEmail = RemoteMailSettings.load(prefs).email
+                        val current = MailAccounts.fromJson(SecurePrefs.read(this@MainActivity, prefs, Prefs.KEY_MAIL_ACCOUNTS, ""))
+                            .filterNot { it.user.equals(remoteEmail, true) }
+                        SecurePrefs.write(this@MainActivity, prefs, Prefs.KEY_MAIL_ACCOUNTS, MailAccounts.toJson(current))
+                        DebugLog.log("remote-mail", "legacy mail account removed")
                     }
                     if (intent.getBooleanExtra("e2e_remote_sync", false) && BuildConfig.DEBUG) {
                         intent.removeExtra("e2e_remote_sync")
