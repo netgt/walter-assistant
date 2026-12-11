@@ -205,7 +205,9 @@ private val READ_TOOLS = listOf(
     ToolDesc("read_mail", "Читаю почту…", "письма из всех настроенных почтовых аккаунтов (IMAP, несколько ящиков); письма показываются карточками с ветками ответов; query — сколько последних писем с каждого"),
     ToolDesc("mail_download", "Скачиваю вложение…", "скачать вложение письма по UID; query JSON: accountId/account, uid, attachment, to (папка назначения, по умолчанию Download/walter-mail); файл показывается карточкой"),
     ToolDesc("mail_send", "Отправляю письмо…", "отправка через SMTP с вложениями; query JSON: accountId/account, to, subject, body, attachments, confirmed=true только после ask_confirm и текстового подтверждения пользователя"),
+    ToolDesc("remote_task", "Отправляю удалённое задание…", "асинхронное задание на другое устройство Walter по email; query JSON: target (email), targetDevice (device_id, если отличается от local-part), query, conversation?, confirmed=true только после ask_confirm и подтверждения пользователя"),
     ToolDesc("tg_chats", "Читаю Telegram-чаты…", "список чатов, групп и каналов через TDLib; query — фильтр по названию или JSON {query,limit}; возвращает id, тип и последнее сообщение"),
+    ToolDesc("tg_refresh", "Обновляю Telegram без cache…", "принудительная свежая история через TDLib client с useMessageDatabase=false на той же сессии; query JSON: chat, count"),
     ToolDesc("tg_history", "Читаю Telegram…", "история чата/группы/канала через TDLib; query JSON: chat (id/@username/название), count 1..100; сообщения содержат id и fileId вложений"),
     ToolDesc("tg_send", "Отправляю в Telegram…", "отправка текста через TDLib; query JSON: chat, text, confirmed=true только после ask_confirm и текстового подтверждения пользователя"),
     ToolDesc("tg_download", "Скачиваю из Telegram…", "скачать вложение через TDLib; query JSON: chat, messageId или fileId текущей сессии, attachment, to; предпочитай стабильный messageId из tg_history; файл показывается карточкой"),
@@ -391,6 +393,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         super.onResume()
         walterForeground = true
         eventDrainTick.value++
+        RemoteMailScheduler.sync(applicationContext)
+        RemoteMailScheduler.syncNow(applicationContext)
         DebugLog.log("home-nav", "onResume")
     }
 
@@ -432,6 +436,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         DebugLog.log("e2e", "onNewIntent: ${intent.getStringExtra("e2e_b64")?.take(20)}")
         setIntent(intent)
         eventDrainTick.value++
+        intent.getStringExtra("remoteTaskId")?.let { pendingRemoteTaskId.value = it }
         scheduleShareProcessing(intent)
         val b64 = intent.getStringExtra("e2e_b64")
         if (b64 != null && BuildConfig.DEBUG) {
@@ -470,6 +475,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     }
 
     private val pendingWatch = androidx.compose.runtime.mutableStateOf<String?>(null)
+    private val pendingRemoteTaskId = androidx.compose.runtime.mutableStateOf<String?>(null)
     private val eventDrainTick = androidx.compose.runtime.mutableStateOf(0)
 
     /** Share sheet: копирует файлы и подставляет текст в поле ввода. */
@@ -625,7 +631,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 var alerts by remember { mutableStateOf(AlertStore.load(prefs)) }
                 // Выключенные оповещения хранятся как набор id; по умолчанию все включены.
                 var watchDisabledIds by remember { mutableStateOf(WatchEngine.disabledFromJson(prefs.getString(WatchEngine.KEY_DISABLED, null))) }
-                var searchProvider by remember { mutableStateOf(prefs.getString(Prefs.KEY_SEARCH_PROVIDER, "ddg") ?: "ddg") }
+                var searchProvider by remember { mutableStateOf(prefs.getString(Prefs.KEY_SEARCH_PROVIDER, "yandex") ?: "yandex") }
                 var yandexKey by remember { mutableStateOf(SecurePrefs.read(ctx, prefs, Prefs.KEY_YANDEX_KEY, "")) }
                 var yandexUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_YANDEX_URL, YANDEX_SEARCH_URL) ?: YANDEX_SEARCH_URL) }
                 var deepseekSearchUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_URL, "") ?: "") }
@@ -736,6 +742,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     mutableStateListOf<Msg>().apply {
                         // при старте ожидания подтверждений не восстанавливаем: иначе ввод заперт «в никуда»
                         addAll(loadMessages(prefs).map { if (it.askConfirm != null || it.planInput) it.copy(resumeMsgs = null) else it })
+                    }
+                }
+                LaunchedEffect(Unit) {
+                    RemoteMailBus.changes.collect { marker ->
+                        if (marker > 0 && messages.none { it.askConfirm != null || it.planInput }) {
+                            messages.clear()
+                            messages.addAll(loadMessages(prefs))
+                        }
                     }
                 }
                 var threads by remember {
@@ -985,7 +999,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 fun saveToolSetting(key: String, value: String) {
                     val v = value.trim()
                     when (key) {
-                        "search.provider" -> if (v == "ddg" || v == "yandex") {
+                        "search.provider" -> if (v in setOf("yandex", "basic", "advanced")) {
                             searchProvider = v
                             prefs.edit().putString(Prefs.KEY_SEARCH_PROVIDER, v).apply()
                         }
@@ -2095,6 +2109,84 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         }
                     }
                 }
+                // e2e (DEBUG): Remote Mail account/config → SecurePrefs, без логирования значений.
+                LaunchedEffect(Unit) {
+                    val b64 = intent.getStringExtra("e2e_remote_config_b64")
+                    if (b64 != null && BuildConfig.DEBUG) {
+                        intent.removeExtra("e2e_remote_config_b64")
+                        val raw = runCatching {
+                            String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8)
+                        }.getOrDefault("")
+                        runCatching {
+                            val o = JSONObject(raw)
+                            val user = o.getString("user")
+                            RemoteMailSettings.writePassword(this@MainActivity, prefs, o.getString("pass"))
+                            val peers = o.optJSONArray("allowedSenders")?.let { a ->
+                                (0 until a.length()).map {
+                                    RemotePeer(a.optString(it).substringBefore('@'), a.optString(it))
+                                }
+                            } ?: emptyList()
+                            RemoteMailSettings.save(prefs, RemoteMailConfig(
+                                enabled = o.optBoolean("enabled", true),
+                                deviceId = o.optString("deviceId", "phone-1"),
+                                email = user,
+                                imapHost = o.getString("host"),
+                                imapPort = o.optInt("port", 993),
+                                smtpHost = o.getString("smtpHost"),
+                                smtpPort = o.optInt("smtpPort", 465),
+                                pollSeconds = o.optInt("pollSeconds", 60),
+                                peers = peers,
+                                pollEnabled = true,
+                                allowInbound = o.optBoolean("allowInbound", false)
+                            ))
+                            RemoteMailScheduler.sync(applicationContext)
+                            DebugLog.log("remote-mail", "debug config saved")
+                        }
+                    }
+                    if (intent.getBooleanExtra("e2e_remote_sync", false) && BuildConfig.DEBUG) {
+                        intent.removeExtra("e2e_remote_sync")
+                        RemoteMailScheduler.syncNow(applicationContext)
+                    }
+                }
+                // e2e (DEBUG): прямой freshHistory без локальной message DB.
+                LaunchedEffect(Unit) {
+                    val b64 = intent.getStringExtra("e2e_tg_refresh_b64")
+                    if (b64 != null && BuildConfig.DEBUG) {
+                        intent.removeExtra("e2e_tg_refresh_b64")
+                        val reference = runCatching {
+                            String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8)
+                        }.getOrDefault("")
+                        val history = runCatching { TelegramClient.freshHistory(this@MainActivity, reference, 5) }
+                        history.onSuccess { h ->
+                            h.messages.forEach { m -> DebugLog.log("tg-refresh", "message id=${m.id} at=${m.at}") }
+                        }.onFailure { DebugLog.log("tg-refresh", it.javaClass.simpleName + ": " + it.message.orEmpty().take(120)) }
+                    }
+                }
+                // e2e (DEBUG): публичный канал напрямую через SearchPublicChat/GetChatHistory.
+                LaunchedEffect(Unit) {
+                    val b64 = intent.getStringExtra("e2e_tg_public_b64")
+                    if (b64 != null && BuildConfig.DEBUG) {
+                        intent.removeExtra("e2e_tg_public_b64")
+                        val username = runCatching {
+                            String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8)
+                        }.getOrDefault("")
+                        val td = TelegramAuth.client(this@MainActivity)
+                        if (td != null) {
+                            runCatching {
+                                td.awaitInit()
+                                runCatching {
+                                    td.send(org.drinkless.tdlib.TdApi.SetNetworkType(org.drinkless.tdlib.TdApi.NetworkTypeNone()))
+                                    kotlinx.coroutines.delay(500)
+                                    td.send(org.drinkless.tdlib.TdApi.SetNetworkType(org.drinkless.tdlib.TdApi.NetworkTypeOther()))
+                                }
+                                val chat = td.send(org.drinkless.tdlib.TdApi.SearchPublicChat(username))
+                                DebugLog.log("tg-public", "chat=${chat.id} lastMessageDate=${chat.lastMessage?.date}")
+                                val page = td.send(org.drinkless.tdlib.TdApi.GetChatHistory(chat.id, 0, 0, 5, false))
+                                page.messages.forEach { m -> DebugLog.log("tg-public", "message id=${m.id} date=${m.date}") }
+                            }.onFailure { DebugLog.log("tg-public", it.javaClass.simpleName) }
+                        }
+                    }
+                }
                 // e2e (DEBUG): отключение proxy после теста.
                 LaunchedEffect(Unit) {
                     if (intent.getBooleanExtra("e2e_tg_proxy_disable", false) && BuildConfig.DEBUG) {
@@ -2577,6 +2669,17 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     )
                 } else {
                 val listState = rememberLazyListState()
+                val remoteDeepLink = pendingRemoteTaskId.value ?: intent.getStringExtra("remoteTaskId")
+                LaunchedEffect(remoteDeepLink, messages.size) {
+                    if (!remoteDeepLink.isNullOrBlank()) {
+                        val index = messages.indexOfFirst { it.remoteTaskId == remoteDeepLink }
+                        if (index >= 0) {
+                            listState.animateScrollToItem(index)
+                            pendingRemoteTaskId.value = null
+                            intent.removeExtra("remoteTaskId")
+                        }
+                    }
+                }
                 val scope = rememberCoroutineScope()
                 // «прилипание к низу»: обновляется по фактическому завершении жеста пользователя.
                 val stickToBottom = remember { mutableStateOf(true) }
@@ -2886,6 +2989,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private fun msgToJson(m: Msg): JSONObject {
         val o = JSONObject().put("u", m.fromUser).put("t", m.text)
         if (m.reasoning.isNotBlank()) o.put("rs", m.reasoning)
+        if (m.remoteTaskId.isNotBlank()) o.put("rid", m.remoteTaskId).put("rst", m.remoteStatus)
         m.event?.let { e ->
             o.put("k", e.kind).put("s", e.source).put("ti", e.title)
                 .put("tx", e.text).put("at", e.at)
@@ -2998,7 +3102,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             }.getOrDefault(emptyList()),
             o.optBoolean("pIn", false),
             o.optString("pTxt", ""),
-            o.optString("rs", "")
+            o.optString("rs", ""),
+            false,
+            o.optString("rid", ""),
+            o.optString("rst", "")
         )
     }
 
@@ -3121,8 +3228,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 - read_calendar: события календарей — системный календарь устройства + все настроенные Яндекс-календари по CalDAV ("query" — сегодня/завтра/неделя/месяц или YYYY-MM-DD..YYYY-MM-DD)
 - read_mail: письма из всех настроенных почтовых аккаунтов по IMAP ("query" — сколько последних писем с каждого, по умолчанию 10); с вложениями возвращает UID и имена файлов
 - mail_download: скачать вложение письма; "query" — JSON {"accountId":"id аккаунта","uid":123,"attachment":"имя файла","to":"папка назначения (необязательно)"}
+- remote_task: ЕДИНСТВЕННЫЙ способ создать асинхронное задание другому устройству Walter по email. Не используй mail_send для remote tasks. query JSON: target (email), targetDevice (точный device_id), query (текст задания), conversation?, confirmed=true. Сначала ask_confirm с target/device/text, затем remote_task с confirmed=true.
 - mail_send: отправить письмо через SMTP с файлом; "query" — JSON {"accountId":"id аккаунта","to":"адресат","subject":"тема","body":"текст","attachments":["/полный/путь"],"confirmed":true}. Перед отправкой ОБЯЗАТЕЛЬНО сначала вызови ask_confirm с получателем, темой и вложениями; только после текстового «подтверди» пользователя повтори mail_send с confirmed=true
 - tg_chats: список чатов/групп/каналов через TDLib; "query" — фильтр по названию или JSON {"query":"","limit":50}; возвращает числовые id
+- tg_refresh: для запросов «последние/свежие посты/сообщения» используй tg_refresh вместо tg_history. Он создаёт новый TDLib client с useMessageDatabase=false на той же сессии и не берёт stale local cache. query JSON: chat, count.
 - tg_history: прочитать историю чата/группы/канала через TDLib; "query" — JSON {"chat":"id, @username или точное название","count":20}; до 100 сообщений, у вложений указан fileId
 - tg_send: отправить текст через TDLib; "query" — JSON {"chat":"id/@username/название","text":"полный текст","confirmed":true}. Перед отправкой ОБЯЗАТЕЛЬНО ask_confirm с чатом и текстом; только после текстового «подтверди» повтори tg_send с confirmed=true
 - tg_download: скачать вложение через TDLib; "query" — JSON {"chat":"id/@username/название","messageId":123,"fileId":456,"attachment":"имя при необходимости","to":"подпапка Download/walter-telegram (необязательно)"}; предпочитай стабильный messageId из tg_history, fileId действителен только в текущей TDLib-сессии и проверяется по истории чата
@@ -3243,8 +3352,10 @@ $mem
 - read_calendar: события календарей — системный календарь устройства + все настроенные Яндекс-календари по CalDAV ("query" — сегодня/завтра/неделя/месяц или YYYY-MM-DD..YYYY-MM-DD)
 - read_mail: письма из всех настроенных почтовых аккаунтов по IMAP ("query" — сколько последних писем с каждого, по умолчанию 10); с вложениями возвращает UID и имена файлов
 - mail_download: скачать вложение письма; "query" — JSON {"accountId":"id аккаунта","uid":123,"attachment":"имя файла","to":"папка назначения (необязательно)"}
+- remote_task: ЕДИНСТВЕННЫЙ способ создать асинхронное задание другому устройству Walter по email. Не используй mail_send для remote tasks. query JSON: target (email), targetDevice (точный device_id), query (текст задания), conversation?, confirmed=true. Сначала ask_confirm с target/device/text, затем remote_task с confirmed=true.
 - mail_send: отправить письмо через SMTP с файлом; "query" — JSON {"accountId":"id аккаунта","to":"адресат","subject":"тема","body":"текст","attachments":["/полный/путь"],"confirmed":true}. Перед отправкой ОБЯЗАТЕЛЬНО сначала вызови ask_confirm с получателем, темой и вложениями; только после текстового «подтверди» пользователя повтори mail_send с confirmed=true
 - tg_chats: список чатов/групп/каналов через TDLib; "query" — фильтр по названию или JSON {"query":"","limit":50}; возвращает числовые id
+- tg_refresh: для запросов «последние/свежие посты/сообщения» используй tg_refresh вместо tg_history. Он создаёт новый TDLib client с useMessageDatabase=false на той же сессии и не берёт stale local cache. query JSON: chat, count.
 - tg_history: прочитать историю чата/группы/канала через TDLib; "query" — JSON {"chat":"id, @username или точное название","count":20}; до 100 сообщений, у вложений указан fileId
 - tg_send: отправить текст через TDLib; "query" — JSON {"chat":"id/@username/название","text":"полный текст","confirmed":true}. Перед отправкой ОБЯЗАТЕЛЬНО ask_confirm с чатом и текстом; только после текстового «подтверди» повтори tg_send с confirmed=true
 - tg_download: скачать вложение через TDLib; "query" — JSON {"chat":"id/@username/название","messageId":123,"fileId":456,"attachment":"имя при необходимости","to":"подпапка Download/walter-telegram (необязательно)"}; предпочитай стабильный messageId из tg_history, fileId действителен только в текущей TDLib-сессии и проверяется по истории чата
@@ -4526,6 +4637,33 @@ $mem
         }
     }
 
+    private suspend fun remoteTaskData(query: String): String {
+        val o = runCatching { JSONObject(query) }.getOrNull()
+            ?: return "Для remote_task нужен JSON: target, query; после ask_confirm добавь confirmed=true."
+        val target = o.optString("target").trim()
+        val taskQuery = o.optString("query").trim()
+        val payload = JSONObject().put("target", target).put("targetDevice", o.optString("targetDevice"))
+            .put("query", taskQuery).put("conversation", o.optString("conversation")).toString()
+        if (!o.optBoolean("confirmed", false)) {
+            ActionConfirmation.prepare("remote_task", payload, replayQuery = o.toString())
+            return "Удалённое задание НЕ отправлено. Сначала вызови ask_confirm с устройством и текстом задания, затем повтори remote_task с confirmed=true."
+        }
+        if (!ActionConfirmation.consume("remote_task", payload)) {
+            ActionConfirmation.prepare("remote_task", payload, replayQuery = o.toString())
+            return "Подтверждение удалённого задания отсутствует, использовано или изменилось. Вызови ask_confirm заново."
+        }
+        return runCatching {
+            val task = RemoteMailRepository.createTask(
+                this@MainActivity,
+                target,
+                taskQuery,
+                o.optString("conversation"),
+                o.optString("targetDevice")
+            )
+            "Удалённое задание сохранено в outbox: ${task.taskId}. Оно будет отправлено по SMTP; результат появится в карточке."
+        }.getOrElse { "Удалённое задание не создано: ${it.message ?: it.javaClass.simpleName}" }
+    }
+
     private fun telegramPayload(action: String, o: JSONObject): String {
         val normalized = JSONObject()
             .put("chat", o.optString("chat").ifBlank { o.optString("to") }.trim())
@@ -4564,14 +4702,15 @@ $mem
         }.getOrElse { "Telegram: ${it.message ?: it.javaClass.simpleName}" }
     }
 
-    private suspend fun telegramHistoryData(query: String, onEvents: (List<EventInfo>) -> Unit): String =
+    private suspend fun telegramHistoryData(query: String, onEvents: (List<EventInfo>) -> Unit, fresh: Boolean = false): String =
         withContext(Dispatchers.IO) {
             runCatching {
                 val o = if (query.trim().startsWith("{")) JSONObject(query) else null
                 val chat = o?.optString("chat")?.ifBlank { o.optString("channel") } ?: query.trim()
                 if (chat.isBlank()) return@withContext "Для tg_history нужен JSON: chat (id/@username/название), count."
                 val count = o?.optInt("count", 20) ?: 20
-                val history = TelegramClient.history(this@MainActivity, chat, count)
+                val history = if (fresh) TelegramClient.freshHistory(this@MainActivity, chat, count)
+                    else TelegramClient.history(this@MainActivity, chat, count)
                 onEvents(history.messages.map { m ->
                     EventInfo("telegram", history.chat.title, m.sender, TelegramClient.cardText(m).take(400), m.at)
                 })
@@ -5413,8 +5552,10 @@ $mem
         "read_mail"   -> readMailData(a.query ?: "10", onEvents)
         "mail_download" -> mailDownloadData(a.query ?: "", onFiles)
         "mail_send"   -> mailSendData(a.query ?: "")
+        "remote_task" -> remoteTaskData(a.query ?: "")
         "tg_chats"    -> telegramChatsData(a.query ?: "")
         "tg_history"  -> telegramHistoryData(a.query ?: "", onEvents)
+        "tg_refresh"  -> telegramHistoryData(a.query ?: "", onEvents, fresh = true)
         "tg_send"     -> telegramSendData(a.query ?: "")
         "tg_download" -> telegramDownloadData(a.query ?: "", onFiles)
         "tg_send_file" -> telegramSendFileData(a.query ?: "")
@@ -5607,6 +5748,21 @@ private fun MessageRow(
                             )
                         }
                     }
+                }
+            }
+            if (m.remoteTaskId.isNotBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = DsSoftBg
+                ) {
+                    Text(
+                        "REMOTE · ${m.remoteStatus.ifBlank { "сохранено" }}",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        fontSize = 11.sp,
+                        color = DsBlue,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
             if (tools1.isNotEmpty() && !streaming) {
@@ -5952,6 +6108,9 @@ private fun ToolsHelpBlock(cardActions: CardActions) {
 /** Настройки инструментов на экране настроек: только параметры, с пояснениями. */
 @Composable
 private fun ToolSettingsBlock(cardActions: CardActions) {
+    val ctx = LocalContext.current
+    val selectedPrefs = ctx.getSharedPreferences(Prefs.NAME, android.content.Context.MODE_PRIVATE)
+    var selectedProvider by remember { mutableStateOf(selectedPrefs.getString(Prefs.KEY_SEARCH_PROVIDER, "yandex") ?: "yandex") }
     val byName = cardActions.toolsData().associateBy { it.name }
     // Только инструменты с реальными параметрами; у каждой группы — пояснение, какие данные нужны.
     data class Group(val title: String, val tools: String, val hint: String, val representative: String)
@@ -6011,6 +6170,32 @@ private fun ToolSettingsBlock(cardActions: CardActions) {
                         Spacer(Modifier.height(8.dp))
                         TelegramAuthBlock()
                     } else {
+                    if (g.representative == "web_search") {
+                        var providerMenu by remember { mutableStateOf(false) }
+                        val providerLabel = when (selectedProvider) {
+                            "basic" -> "Deepseek Basic"
+                            "advanced" -> "Deepseek Advanced"
+                            else -> "Yandex"
+                        }
+                        OutlinedTextField(
+                            value = providerLabel,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Провайдер поиска") },
+                            modifier = Modifier.fillMaxWidth().clickable { providerMenu = true },
+                            trailingIcon = { Text("▾", modifier = Modifier.clickable { providerMenu = true }.padding(8.dp)) }
+                        )
+                        DropdownMenu(expanded = providerMenu, onDismissRequest = { providerMenu = false }) {
+                            listOf("yandex" to "Yandex", "basic" to "Deepseek Basic", "advanced" to "Deepseek Advanced").forEach { (id, label) ->
+                                DropdownMenuItem(text = { Text(label) }, onClick = {
+                                    selectedProvider = id
+                                    cardActions.saveToolSetting("search.provider", id)
+                                    providerMenu = false
+                                })
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
                     var previousSection = ""
                     editable.forEach { st ->
                         val ek = st.editKey ?: return@forEach
@@ -6737,6 +6922,88 @@ private fun ToolSettingCard(
 }
 
 @Composable
+private fun RemoteMailBlock() {
+    val ctx = LocalContext.current
+    val prefs = ctx.getSharedPreferences(Prefs.NAME, android.content.Context.MODE_PRIVATE)
+    var config by remember { mutableStateOf(RemoteMailSettings.load(prefs)) }
+    var deviceId by remember { mutableStateOf(config.deviceId) }
+    var email by remember { mutableStateOf(config.email) }
+    var password by remember { mutableStateOf(RemoteMailSettings.readPassword(ctx, prefs)) }
+    var imap by remember { mutableStateOf("${config.imapHost}:${config.imapPort}") }
+    var smtp by remember { mutableStateOf("${config.smtpHost}:${config.smtpPort}") }
+    var poll by remember { mutableStateOf(config.pollSeconds.toString()) }
+    var peers by remember { mutableStateOf(config.peers) }
+    fun save() {
+        config = config.copy(
+            deviceId = deviceId.trim(), email = email.trim(),
+            imapHost = imap.substringBeforeLast(':').trim(),
+            imapPort = imap.substringAfterLast(':').toIntOrNull() ?: 993,
+            smtpHost = smtp.substringBeforeLast(':').trim(),
+            smtpPort = smtp.substringAfterLast(':').toIntOrNull() ?: 465,
+            pollSeconds = poll.toIntOrNull()?.coerceIn(10, 3600) ?: 60,
+            peers = peers.filter { it.alias.isNotBlank() && it.address.isNotBlank() }
+        )
+        RemoteMailSettings.save(prefs, config)
+        RemoteMailSettings.writePassword(ctx, prefs, password)
+        RemoteMailScheduler.sync(ctx)
+        if (config.enabled) RemoteMailScheduler.syncNow(ctx)
+    }
+    Column(Modifier.fillMaxWidth()) {
+        OutlinedTextField(value = deviceId, onValueChange = { deviceId = it }, label = { Text("Device ID") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(value = imap, onValueChange = { imap = it }, label = { Text("IMAP server:port") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(value = smtp, onValueChange = { smtp = it }, label = { Text("SMTP server:port") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(value = poll, onValueChange = { poll = it.filter { c -> c.isDigit() } }, label = { Text("Период опроса") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        Spacer(Modifier.height(10.dp))
+        Text("Разрешённые отправители и алиасы", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DsText)
+        peers.forEachIndexed { index, peer ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = peer.alias,
+                    onValueChange = { value -> peers = peers.toMutableList().also { it[index] = peer.copy(alias = value) } },
+                    label = { Text("Алиас") }, modifier = Modifier.weight(0.8f), singleLine = true
+                )
+                Spacer(Modifier.width(6.dp))
+                OutlinedTextField(
+                    value = peer.address,
+                    onValueChange = { value -> peers = peers.toMutableList().also { it[index] = peer.copy(address = value) } },
+                    label = { Text("Email") }, modifier = Modifier.weight(1.2f), singleLine = true
+                )
+                RoundIconButton(R.drawable.ic_delete, "Удалить отправителя") {
+                    peers = peers.filterIndexed { i, _ -> i != index }
+                    save()
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+        RoundIconButton(R.drawable.ic_add, "Добавить отправителя") {
+            peers = peers + RemotePeer("", "")
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Включить Remote Tasks", modifier = Modifier.weight(1f), fontSize = 12.sp, color = DsText)
+            Switch(checked = config.enabled, onCheckedChange = { config = config.copy(enabled = it); save() })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Фоновая синхронизация", modifier = Modifier.weight(1f), fontSize = 12.sp, color = DsText)
+            Switch(checked = config.pollEnabled, onCheckedChange = { config = config.copy(pollEnabled = it); save() })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Выполнять входящие задания (read-only)", modifier = Modifier.weight(1f), fontSize = 12.sp, color = DsText)
+            Switch(checked = config.allowInbound, onCheckedChange = { config = config.copy(allowInbound = it); save() })
+        }
+        Spacer(Modifier.height(6.dp))
+        RoundIconButton(R.drawable.ic_check, "Сохранить Remote Tasks") { save() }
+    }
+}
+
+@Composable
 private fun TelegramAuthBlock() {
     val ctx = LocalContext.current
     val state by TelegramAuth.state.collectAsState()
@@ -7234,6 +7501,10 @@ private fun SettingsScreen(
                 Switch(checked = biometricGate, onCheckedChange = onBiometricToggle)
             }
             Spacer(Modifier.height(8.dp))
+            }
+
+            SettingsCard("Remote Tasks") {
+                RemoteMailBlock()
             }
 
             SettingsCard("Инструменты") {

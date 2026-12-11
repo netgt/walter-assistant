@@ -1,0 +1,62 @@
+package com.example.dispatcher
+
+import android.content.Context
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.TimeUnit
+
+class RemoteMailWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result = try {
+        withTimeout(8 * 60_000L) { RemoteMailRepository.sync(applicationContext) }
+        Result.success()
+    } catch (e: Exception) {
+        DebugLog.log("remote-mail", "worker ${e.javaClass.simpleName}")
+        Result.success()
+    } finally {
+        RemoteMailScheduler.sync(applicationContext)
+    }
+}
+
+object RemoteMailScheduler {
+    private const val PERIODIC = "remote-mail-periodic"
+    private const val IMMEDIATE = "remote-mail-now"
+
+    private fun constraints() = Constraints.Builder()
+        .setRequiredNetworkType(NetworkType.CONNECTED)
+        .build()
+
+    fun sync(context: Context) {
+        val manager = WorkManager.getInstance(context)
+        val prefs = context.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+        val config = RemoteMailSettings.load(prefs)
+        if (!config.enabled || !config.pollEnabled) {
+            manager.cancelUniqueWork(PERIODIC)
+            return
+        }
+        val next = OneTimeWorkRequestBuilder<RemoteMailWorker>()
+            .setConstraints(constraints())
+            .setInitialDelay(config.pollSeconds.toLong(), TimeUnit.SECONDS)
+            .build()
+        manager.enqueueUniqueWork(PERIODIC, ExistingWorkPolicy.REPLACE, next)
+    }
+
+    fun syncNow(context: Context) {
+        val prefs = context.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+        if (!RemoteMailSettings.load(prefs).enabled) return
+        val work = OneTimeWorkRequestBuilder<RemoteMailWorker>()
+            .setConstraints(constraints())
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            IMMEDIATE, ExistingWorkPolicy.KEEP, work
+        )
+    }
+}

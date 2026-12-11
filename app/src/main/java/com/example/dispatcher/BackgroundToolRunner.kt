@@ -38,7 +38,8 @@ object BackgroundToolRunner {
         alert: AlertDef,
         key: String,
         baseUrl: String,
-        http: OkHttpClient
+        http: OkHttpClient,
+        taskPrompt: String? = null
     ): RunResult {
         val model = ModelSettings.selected(ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE))
         val reasoningEffort = ModelSettings.selectedEffort(ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE))
@@ -48,7 +49,7 @@ object BackgroundToolRunner {
             return RunResult(valid = false, fire = false, text = null, artifacts = emptyList())
         }
         val msgs = JSONArray()
-            .put(JSONObject().put("role", "system").put("content", PROMPT))
+            .put(JSONObject().put("role", "system").put("content", taskPrompt ?: PROMPT))
             .put(JSONObject().put("role", "user").put("content",
                 "ОПОВЕЩЕНИЕ «${alert.name}»\nПРАВИЛО: ${WatchEngine.ruleOf(alert)}\n" +
                     "ОСНОВНОЙ ИНСТРУМЕНТ: ${alert.watchTool}\nИНСТРУКЦИИ: ${alert.instructions}\n" +
