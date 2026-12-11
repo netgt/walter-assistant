@@ -4,6 +4,14 @@
 
 ## Статус
 
+v0.32.1:
+
+- `remote_send` сообщает, что результат появится карточкой в Home, создаст уведомление и дополнительно придёт по email;
+- worker принимает входящие `[Walter-RESULT]` на устройстве-запросчике и показывает результат без нового Agent loop;
+- результат дедуплицируется по `result:{task_id}`;
+- live: RESULT_HOME_CARD=1, RESULT_NOTIFY=1, после duplicate card=1; test card удалена;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.32.0 — device dictionary и выбор одного search provider:
 
 - `RemoteDevice{device_id,email}`: динамические строки с add/remove в конце «Связанные устройства», старый allowlist мигрируется;

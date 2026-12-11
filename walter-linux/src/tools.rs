@@ -27,7 +27,7 @@ pub const TOOLS_HELP: &str = r#"Доступные инструменты (де�
 - browser_open: открыть страницу в правой панели Walter (встроенный браузер); URL — в "query".
 - web_search: веб-поиск; запрос — в "query"; вызывает только провайдера, выбранного в настройках: Yandex, DeepSeek Basic или DeepSeek Advanced; при недоступности — Википедия.
 - remote_devices: список разрешённых связанных устройств (Device ID + Email).
-- remote_send: отправить асинхронное задание на устройство; query — JSON {"device":"desktop-home","query":"..."} или "desktop-home|текст задания"; результат придёт позже по email.
+- remote_send: отправить асинхронное задание на устройство; query — JSON {"device":"desktop-home","query":"..."} или "desktop-home|текст задания"; результат появится карточкой в Home, создаст системное уведомление и дополнительно придёт по email.
 - fetch_url: содержимое HTTP(S)-страницы; URL — в "query"; до 200000 символов.
 - memory: показать факты памяти.
 - conversation_save: сохранить текущую беседу и весь контекст; query — имя беседы. Когда пользователь просит «запомни/сохрани беседу как …» — вызывай.
@@ -227,7 +227,7 @@ fn execute_inner(action: &IntendedAction, workspace: Option<&str>) -> Result<Str
                 action.query.split_once('|').map(|(target, query)| (target.trim().to_string(), query.trim().to_string())).unwrap_or_default()
             };
             let task_id = crate::remote_mail::send_remote_task(&config, &target, &query)?;
-            Ok(format!("Задание отправлено на {target}. task_id={task_id}. Ответ придёт по email."))
+            Ok(format!("Задание отправлено на {target}. task_id={task_id}. Ответ появится карточкой в Home, создаст системное уведомление и дополнительно придёт по email."))
         }
         "web_search" => Ok(web_search(&action.query)?),
         "fetch_url" => Ok(fetch_url(&action.query)?),

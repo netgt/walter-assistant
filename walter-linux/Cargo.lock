@@ -3960,7 +3960,7 @@ dependencies = [
 
 [[package]]
 name = "walter-linux"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "base64 0.22.1",
  "chromiumoxide",
