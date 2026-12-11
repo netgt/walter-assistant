@@ -378,6 +378,17 @@ fn deliver_walter_task_event(
     queue: &Arc<Mutex<EventQueue>>,
     text: String,
 ) {
+    deliver_background_event(pool, clients, queue, text, "Фоновое задание Walter", None);
+}
+
+fn deliver_background_event(
+    pool: &Arc<Mutex<ConversationPool>>,
+    clients: &Clients,
+    queue: &Arc<Mutex<EventQueue>>,
+    text: String,
+    kind: &str,
+    link: Option<String>,
+) {
     if text.trim().is_empty() {
         return;
     }
@@ -385,6 +396,8 @@ fn deliver_walter_task_event(
         source: "Walter".to_string(),
         text,
         at: chrono::Local::now().format("%d.%m.%Y %H:%M:%S").to_string(),
+        link,
+        kind: kind.to_string(),
     };
     pool.lock().unwrap_or_else(|e| e.into_inner()).note_background_in_home(&event);
     crate::background::notify("Walter", &event.text);
@@ -409,11 +422,13 @@ pub fn deliver_remote_task_event(
     query: &str,
 ) {
     let preview = remote_card_text(query);
-    deliver_walter_task_event(
+    deliver_background_event(
         pool,
         clients,
         queue,
         format!("[Удалённое задание от {source_device}]\n{preview}"),
+        "Новое удалённое задание",
+        None,
     );
 }
 
@@ -424,13 +439,19 @@ pub fn deliver_remote_result_event(
     queue: &Arc<Mutex<EventQueue>>,
     task_id: &str,
     reply: &str,
+    conversation: Option<&str>,
 ) {
     let preview = remote_card_text(reply);
-    deliver_walter_task_event(
+    let link = conversation
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| format!("walter://conversation/{}", urlencoding::encode(name)));
+    deliver_background_event(
         pool,
         clients,
         queue,
         format!("[Результат удалённого задания {task_id}]\n{preview}"),
+        "Результат удалённого задания",
+        link,
     );
 }
 
@@ -925,7 +946,17 @@ pub fn execute_remote_agent_query(
     pool: Arc<Mutex<ConversationPool>>,
     conversation: String,
     query: String,
+    source_device: String,
 ) -> Result<String, String> {
+    let config = crate::config::Config::load();
+    let local_device = config.device_id.clone();
+    let agent = pool.lock().unwrap_or_else(|e| e.into_inner()).agent(&conversation);
+    let workspace = agent.lock().unwrap_or_else(|e| e.into_inner()).workspace.clone();
+    std::fs::create_dir_all(&workspace).map_err(|e| format!("remote workspace: {e}"))?;
+    agent.lock().unwrap_or_else(|e| e.into_inner()).remote_execution = true;
+    let query = format!(
+        "УДАЛЁННОЕ ЗАДАНИЕ от {source_device}. Выполняй ЛОКАЛЬНО на устройстве {local_device}. Не пересылай это задание через remote_send. После выполнения верни обычный chat с результатом.\n\nЗапрос:\n{query}"
+    );
     let (writer_stream, reader_stream) = UnixStream::pair().map_err(|e| e.to_string())?;
     let writer = Arc::new(Mutex::new(writer_stream));
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -959,6 +990,7 @@ pub fn execute_remote_agent_query(
         Ok(()) => receiver.recv().unwrap_or_else(|_| Err("Не удалось получить ответ Agent loop.".to_string())),
     };
     let _ = reader.join();
+    agent.lock().unwrap_or_else(|e| e.into_inner()).remote_execution = false;
     result
 }
 
@@ -1098,6 +1130,8 @@ mod tests {
             source: "Walter Test".to_string(),
             text: "placeholder".to_string(),
             at: "07.12.2026 17:00:00".to_string(),
+            link: None,
+            kind: String::new(),
         };
         let event = UiEvent::Scoped {
             conversation: "Home".to_string(),

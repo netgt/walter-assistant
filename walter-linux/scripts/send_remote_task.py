@@ -16,14 +16,16 @@ def main():
     parser.add_argument("--to", dest="target", choices=["phone", "desktop"], default="desktop")
     parser.add_argument("--query", required=True)
     parser.add_argument("--task-id", required=True)
+    parser.add_argument("--source-device", default=None)
+    parser.add_argument("--target-device", default=None)
     parser.add_argument("--wait", action="store_true")
     args = parser.parse_args()
 
     config = json.loads(Path(args.config).read_text())
     source = config[args.source]
     target = config[args.target]
-    source_device = "phone-1" if args.source == "phone" else "desktop-home"
-    target_device = "desktop-home" if args.target == "desktop" else "phone-1"
+    source_device = args.source_device or ("phone-1" if args.source == "phone" else "desktop-home")
+    target_device = args.target_device or ("desktop-home" if args.target == "desktop" else "phone-1")
     envelope = {
         "version": 1,
         "task_id": args.task_id,
