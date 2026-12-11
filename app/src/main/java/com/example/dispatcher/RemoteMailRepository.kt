@@ -185,6 +185,7 @@ object RemoteMailRepository {
             now,
             note = task.taskId
         ), context)
+        RemoteUi.notifyIncomingTask(context, task.taskId, task.sourceDevice)
         val completed = runCatching { RemoteAgentRunner.execute(context, task.query) }
             .fold(
                 onSuccess = { reply -> task.toEntity("pending_result", System.currentTimeMillis()).copy(reply = reply) },
