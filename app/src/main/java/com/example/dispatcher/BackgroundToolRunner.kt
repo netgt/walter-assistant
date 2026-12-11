@@ -220,7 +220,9 @@ object BackgroundToolRunner {
                     } else {
                         val dir = FileStore.resolveDir(FileStore.storageRoot(), dirQuery)
                             ?: return "Папка не найдена: $dirQuery"
-                        FileStore.listDir(dir).joinToString("\n") {
+                        FileStore.listDir(dir).also { files ->
+                            DebugLog.log("bg-tool", "read_dir path=$dirQuery count=${files.size}")
+                        }.joinToString("\n") {
                             "${if (it.isDir) "папка" else "файл"} | ${it.name} | ${it.path}"
                         }.ifBlank { "Папка пуста." }
                     }
