@@ -235,7 +235,7 @@ internal val READ_TOOLS = listOf(
 )
 
 private val ALERT_ACTIONS = setOf("alert_list", "alert_create", "alert_edit", "alert_delete", "alert_enable")
-private val DATA_ACTIONS = (READ_TOOLS.map { it.id } + "open_app" + ALERT_ACTIONS).toSet()
+internal val DATA_ACTIONS = (READ_TOOLS.map { it.id } + "open_app" + ALERT_ACTIONS).toSet()
 
 /** Финальные действия (завершают запрос, исполняются на устройстве). */
 private val TERMINAL_TOOLS = listOf(

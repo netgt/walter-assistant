@@ -150,7 +150,7 @@ object BackgroundToolRunner {
         )
     }
 
-    private suspend fun execute(ctx: Context, action: IntendedAction, http: OkHttpClient): String {
+    internal suspend fun execute(ctx: Context, action: IntendedAction, http: OkHttpClient): String {
         return try {
             when (action.action) {
             "read_mail" -> MailReader.read(ctx, action.query ?: "10")
@@ -201,7 +201,7 @@ object BackgroundToolRunner {
         }
     }
 
-    private suspend fun executeExtended(ctx: Context, action: IntendedAction, http: OkHttpClient): String {
+    internal suspend fun executeExtended(ctx: Context, action: IntendedAction, http: OkHttpClient): String {
         val query = action.query?.takeIf { it.isNotBlank() } ?: action.path.orEmpty()
         val path = action.path.orEmpty()
         val prefs = ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
@@ -490,7 +490,10 @@ object BackgroundToolRunner {
     internal fun isStatusOnlyReply(text: String): Boolean {
         val t = text.trim().lowercase()
         return t.startsWith("читаю") || t.startsWith("показываю") || t.startsWith("смотрю") ||
-            t.startsWith("ищу") || t.startsWith("думаю") || t.startsWith("подключаюсь") || t.startsWith("жду")
+            t.startsWith("ищу") || t.startsWith("думаю") || t.startsWith("подключаюсь") || t.startsWith("жду") ||
+            t.startsWith("сейчас") || t.startsWith("получаю") || t.startsWith("загружаю") ||
+            t.startsWith("проверяю") || t.startsWith("обрабатываю") || t.startsWith("выполняю") ||
+            t.startsWith("подготавливаю") || t.startsWith("сформирую") || t.startsWith("покажу") || t.startsWith("прочитаю")
     }
 
     private fun safePath(raw: String, read: Boolean): File {
