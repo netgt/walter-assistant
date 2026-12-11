@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use mailparse::MailHeaderMap;
 
-use crate::backend::ConversationPool;
+use crate::backend::{Clients, ConversationPool, EventQueue};
 use crate::config::{Config, MailAccount};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -219,7 +219,13 @@ pub fn parse_remote_task(
     Ok(Some(task))
 }
 
-fn send_result(config: &Config, task: &RemoteTaskRecord) -> Result<(), String> {
+fn send_result(
+    config: &Config,
+    task: &RemoteTaskRecord,
+    pool: &Arc<Mutex<ConversationPool>>,
+    clients: &Clients,
+    queue: &Arc<Mutex<EventQueue>>,
+) -> Result<(), String> {
     let status = if task.error.is_some() { "failed" } else { "succeeded" };
     let result = ResultEnvelope {
         version: 1,
@@ -252,12 +258,15 @@ fn send_result(config: &Config, task: &RemoteTaskRecord) -> Result<(), String> {
             ("X-Walter-Result-Status", status),
         ],
     )?;
+    crate::backend::deliver_remote_result_event(pool, clients, queue, &task.task_id, &body);
     let _ = result;
     Ok(())
 }
 
 fn process_task(
     pool: &Arc<Mutex<ConversationPool>>,
+    clients: &Clients,
+    queue: &Arc<Mutex<EventQueue>>,
     config: &Config,
     task: TaskEnvelope,
     store: &mut RemoteStore,
@@ -268,12 +277,12 @@ fn process_task(
             recovered.state = "pending".to_string();
             recovered.reply = "Предыдущий worker был остановлен до формирования результата. Задание не выполняется повторно автоматически.".to_string();
             recovered.error = Some("worker restarted before completion".to_string());
-            send_result(config, &recovered)?;
+            send_result(config, &recovered, pool, clients, queue)?;
             recovered.state = "failed".to_string();
             store.upsert(recovered);
             store.save()?;
         } else if existing.state == "pending" {
-            send_result(config, &existing)?;
+            send_result(config, &existing, pool, clients, queue)?;
             let mut completed = existing;
             completed.state = if completed.error.is_some() { "failed".to_string() } else { "succeeded".to_string() };
             store.upsert(completed);
@@ -293,6 +302,7 @@ fn process_task(
     };
     store.upsert(record.clone());
     store.save()?;
+    crate::backend::deliver_remote_task_event(pool, clients, queue, &task.source_device, &task.query);
 
     let outcome = crate::backend::execute_remote_agent_query(pool.clone(), task.conversation.clone(), task.query.clone());
     match outcome {
@@ -309,13 +319,18 @@ fn process_task(
     store.upsert(record.clone());
     store.save()?;
 
-    send_result(config, &record)?;
+    send_result(config, &record, pool, clients, queue)?;
     record.state = if record.error.is_some() { "failed".to_string() } else { "succeeded".to_string() };
     store.upsert(record);
     store.save()
 }
 
-fn poll_once(pool: &Arc<Mutex<ConversationPool>>, config: &Config) -> Result<usize, String> {
+fn poll_once(
+    pool: &Arc<Mutex<ConversationPool>>,
+    clients: &Clients,
+    queue: &Arc<Mutex<EventQueue>>,
+    config: &Config,
+) -> Result<usize, String> {
     if config.remote_mail_email.trim().is_empty() || config.remote_mail_password.is_empty() {
         return Err("remote mail: заполните Email и Password".to_string());
     }
@@ -343,7 +358,7 @@ fn poll_once(pool: &Arc<Mutex<ConversationPool>>, config: &Config) -> Result<usi
             }
         };
         let id = task.task_id.clone();
-        match process_task(pool, config, task, &mut store) {
+        match process_task(pool, clients, queue, config, task, &mut store) {
             Ok(()) => {
                 let _ = crate::mail::mark_seen(&account, "INBOX", head.uid);
                 processed += 1;
@@ -354,11 +369,15 @@ fn poll_once(pool: &Arc<Mutex<ConversationPool>>, config: &Config) -> Result<usi
     Ok(processed)
 }
 
-pub fn spawn_remote_mail_worker(pool: Arc<Mutex<ConversationPool>>) {
+pub fn spawn_remote_mail_worker(
+    pool: Arc<Mutex<ConversationPool>>,
+    clients: Clients,
+    queue: Arc<Mutex<EventQueue>>,
+) {
     std::thread::spawn(move || loop {
         let config = Config::load();
         if config.remote_mail_enabled {
-            if let Err(message) = poll_once(&pool, &config) {
+            if let Err(message) = poll_once(&pool, &clients, &queue, &config) {
                 eprintln!("remote mail: {message}");
             }
         }
