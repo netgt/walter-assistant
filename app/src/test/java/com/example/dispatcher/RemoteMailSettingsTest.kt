@@ -15,6 +15,7 @@ class RemoteMailSettingsTest {
         )
         assertEquals("user@example.com", config.peerAddress("desktop-home"))
         assertEquals("test@example.com", config.peerAddress("test@example.com"))
+        assertEquals("user@example.com", config.peerAddress(""))
         assertEquals("user@example.com", config.peerAddress("desktop-lin"))
         val multiple = config.copy(peers = config.peers + RemotePeer("other", "b@example.com"))
         assertEquals("unknown", multiple.peerAddress("unknown"))
