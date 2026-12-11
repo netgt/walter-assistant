@@ -55,6 +55,13 @@ impl Default for ApiProfile {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RemoteDevice {
+    pub device_id: String,
+    pub email: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -68,6 +75,7 @@ pub struct Config {
     /// Пусто — поведение API по умолчанию; low/medium/high/max.
     pub reasoning_effort: String,
     // --- Поиск ---
+    pub search_provider: String,
     pub yandex_key: String,
     pub yandex_url: String,
     /// Прямой DeepSeek Search API без model turn.
@@ -114,6 +122,7 @@ pub struct Config {
     pub remote_mail_imap: String,
     pub remote_mail_smtp: String,
     pub remote_mail_allowed_senders: Vec<String>,
+    pub remote_devices: Vec<RemoteDevice>,
     pub remote_mail_poll_seconds: u32,
     pub remote_mail_allow_scoped_system_actions: bool,
 }
@@ -135,6 +144,7 @@ impl Default for Config {
             deepseek_search_url: "https://api.deepseek.com/anthropic/v1".to_string(),
             deepseek_search_key: String::new(),
             deepseek_search_model: "deepseek-v4-flash".to_string(),
+            search_provider: "yandex".to_string(),
             deepseek_search_max_uses: 5,
             browser_executable: default_browser_executable(),
             terminal_command: default_shell(),
@@ -165,6 +175,7 @@ impl Default for Config {
             remote_mail_imap: "imap.mail.ru:993".to_string(),
             remote_mail_smtp: "smtp.mail.ru:465".to_string(),
             remote_mail_allowed_senders: Vec::new(),
+            remote_devices: Vec::new(),
             remote_mail_poll_seconds: 60,
             remote_mail_allow_scoped_system_actions: false,
         }
@@ -226,6 +237,33 @@ impl Config {
         self.base_url = profile.base_url;
         self.api_key = profile.api_key;
         self.model_name = profile.model_name;
+    }
+
+    /// Словарь устройств с миграцией старого allowlist.
+    pub fn normalized_remote_devices(&self) -> Vec<RemoteDevice> {
+        if !self.remote_devices.is_empty() {
+            return self.remote_devices.clone();
+        }
+        self.remote_mail_allowed_senders
+            .iter()
+            .map(|email| {
+                let id = email
+                    .split('@')
+                    .next()
+                    .unwrap_or("device")
+                    .chars()
+                    .map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' { ch.to_ascii_lowercase() } else { '-' })
+                    .collect::<String>();
+                RemoteDevice { device_id: id, email: email.clone() }
+            })
+            .collect()
+    }
+
+    pub fn selected_search_provider(&self) -> &str {
+        match self.search_provider.as_str() {
+            "deepseek_basic" | "deepseek_advanced" => self.search_provider.as_str(),
+            _ => "yandex",
+        }
     }
 
     /// Миграция поисковых endpoints: Yandex v1 больше не принимает запросы,
@@ -386,5 +424,18 @@ mod tests {
         config.normalize_search_urls();
         assert_eq!(config.yandex_url, "https://searchapi.api.cloud.yandex.net/v2/web/search");
         assert_eq!(config.deepseek_search_url, "https://api.deepseek.com/anthropic/v1");
+    }
+
+    #[test]
+    fn remote_devices_migrate_from_allowlist() {
+        let mut config = Config::default();
+        config.remote_mail_allowed_senders = vec!["test@example.com".to_string()];
+        let devices = config.normalized_remote_devices();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].device_id, "test");
+        config.search_provider = "deepseek_basic".to_string();
+        assert_eq!(config.selected_search_provider(), "deepseek_basic");
+        config.search_provider = "unknown".to_string();
+        assert_eq!(config.selected_search_provider(), "yandex");
     }
 }

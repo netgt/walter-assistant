@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::config::{models_endpoint, ApiProfile, Config, FileAssociation};
+use crate::config::{models_endpoint, ApiProfile, Config, FileAssociation, RemoteDevice};
 use gtk4 as gtk;
 use gtk::prelude::*;
 use gtk::{
@@ -25,6 +25,7 @@ struct Form {
     model: ComboBoxText,
     reasoning_effort: ComboBoxText,
     associations: Rc<RefCell<Vec<Rc<AssociationRow>>>>,
+    devices: Rc<RefCell<Vec<Rc<DeviceRow>>>>,
     profiles: ProfileForm,
 }
 
@@ -47,6 +48,12 @@ impl AssociationRow {
         command.set_hexpand(true);
         Self { container, ext, command }
     }
+}
+
+struct DeviceRow {
+    root: GtkBox,
+    device_id: Entry,
+    email: Entry,
 }
 
 /// Окно настроек: модель, поиск, визуальные инструменты, просмотр файлов.
@@ -293,6 +300,13 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
 
     // --- Поиск ---
     let card = section(&content, "Поиск");
+    let search_provider = ComboBoxText::new();
+    search_provider.append(Some("yandex"), "Yandex");
+    search_provider.append(Some("deepseek_basic"), "DeepSeek Basic");
+    search_provider.append(Some("deepseek_advanced"), "DeepSeek Advanced");
+    search_provider.set_active_id(Some(config.selected_search_provider()));
+    search_provider.set_hexpand(true);
+    card.append(&search_provider);
     let yandex = group(&card, "Yandex");
     add_entry(&yandex, &mut *entries.borrow_mut(), "yandex_url", "URL", &config.yandex_url, false);
     add_entry(&yandex, &mut *entries.borrow_mut(), "yandex_key", "Ключ", &config.yandex_key, true);
@@ -355,6 +369,23 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
         false,
     );
 
+    let update_search_groups = {
+        let yandex = yandex.clone();
+        let deepseek_basic = deepseek_basic.clone();
+        let deepseek = deepseek.clone();
+        move |provider: &str| {
+            yandex.set_visible(provider == "yandex");
+            deepseek_basic.set_visible(provider == "deepseek_basic");
+            deepseek.set_visible(provider == "deepseek_advanced");
+        }
+    };
+    update_search_groups(config.selected_search_provider());
+    search_provider.connect_changed(move |combo| {
+        if let Some(provider) = combo.active_id() {
+            update_search_groups(provider.as_str());
+        }
+    });
+
     // --- Связанные устройства ---
     let card = section(&content, "Связанные устройства");
     let remote_enabled = CheckButton::with_label("Включить обмен заданиями по email");
@@ -365,8 +396,21 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
     add_entry(&card, &mut *entries.borrow_mut(), "remote_mail_password", "Password", &config.remote_mail_password, true);
     add_entry(&card, &mut *entries.borrow_mut(), "remote_mail_imap", "IMAP server:port", &config.remote_mail_imap, false);
     add_entry(&card, &mut *entries.borrow_mut(), "remote_mail_smtp", "SMTP server:port", &config.remote_mail_smtp, false);
-    add_entry(&card, &mut *entries.borrow_mut(), "remote_mail_allowed_senders", "Разрешённые отправители (через запятую)", &config.remote_mail_allowed_senders.join(", "), false);
     add_entry(&card, &mut *entries.borrow_mut(), "remote_mail_poll_seconds", "Период опроса, секунды", &config.remote_mail_poll_seconds.to_string(), false);
+    let devices: Rc<RefCell<Vec<Rc<DeviceRow>>>> = Rc::new(RefCell::new(Vec::new()));
+    let device_list = GtkBox::new(Orientation::Vertical, 6);
+    card.append(&device_list);
+    for device in config.normalized_remote_devices() {
+        add_device_row(&device_list, &devices, &device.device_id, &device.email);
+    }
+    let add_device = Button::with_label("Добавить устройство");
+    add_device.set_halign(gtk::Align::Start);
+    card.append(&add_device);
+    {
+        let device_list = device_list.clone();
+        let devices = devices.clone();
+        add_device.connect_clicked(move |_| add_device_row(&device_list, &devices, "", ""));
+    }
 
     // --- Визуальные инструменты ---
     let card = section(&content, "Визуальные инструменты");
@@ -451,6 +495,7 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
         model,
         reasoning_effort,
         associations,
+        devices,
         profiles: ProfileForm { profiles, active: active_profile, updating },
     };
     let window_for_save = window.clone();
@@ -466,6 +511,7 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
         next.api_key = text(&form, "api_key");
         next.yandex_key = text(&form, "yandex_key");
         next.yandex_url = text(&form, "yandex_url");
+        next.search_provider = search_provider.active_id().map(|id| id.to_string()).unwrap_or_else(|| "yandex".to_string());
         next.deepseek_basic_url = text(&form, "deepseek_basic_url");
         next.deepseek_basic_key = text(&form, "deepseek_basic_key");
         next.deepseek_search_url = text(&form, "deepseek_search_url");
@@ -477,12 +523,6 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
         next.remote_mail_password = text(&form, "remote_mail_password");
         next.remote_mail_imap = text(&form, "remote_mail_imap");
         next.remote_mail_smtp = text(&form, "remote_mail_smtp");
-        next.remote_mail_allowed_senders = text(&form, "remote_mail_allowed_senders")
-            .split(',')
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
-            .map(str::to_string)
-            .collect();
         next.browser_executable = text(&form, "browser_executable");
         next.terminal_command = text(&form, "terminal_command");
         next.default_text_editor = text(&form, "default_text_editor");
@@ -504,6 +544,8 @@ pub fn show(app: &Application, parent: &ApplicationWindow) -> ApplicationWindow 
                 .parse::<u32>()
                 .map_err(|_| "Число поисков DeepSeek должно быть целым числом.".to_string())?;
             next.file_associations = collect_associations(&form)?;
+            next.remote_devices = collect_devices(&form)?;
+            next.remote_mail_allowed_senders = next.remote_devices.iter().map(|device| device.email.clone()).collect();
             Ok(())
         })() {
             save_status.remove_css_class("success");
@@ -690,10 +732,10 @@ fn group(parent: &GtkBox, title: &str) -> GtkBox {
     title_label.set_markup(&format!("<b>{}</b>", title));
     title_label.set_xalign(0.0);
     title_label.set_margin_top(8);
-    parent.append(&title_label);
     let body = GtkBox::new(Orientation::Vertical, 4);
     body.set_margin_start(4);
     body.set_margin_top(4);
+    body.append(&title_label);
     parent.append(&body);
     body
 }
@@ -803,6 +845,46 @@ fn add_association_row(
     }
 }
 
+fn add_device_row(
+    list: &GtkBox,
+    devices: &Rc<RefCell<Vec<Rc<DeviceRow>>>>,
+    device_id: &str,
+    email: &str,
+) {
+    let root = GtkBox::new(Orientation::Horizontal, 6);
+    let id_entry = Entry::new();
+    id_entry.set_placeholder_text(Some("Device ID"));
+    id_entry.set_width_chars(18);
+    id_entry.set_text(device_id);
+    let email_entry = Entry::new();
+    email_entry.set_placeholder_text(Some("Email"));
+    email_entry.set_hexpand(true);
+    email_entry.set_text(email);
+    let row = Rc::new(DeviceRow { root: root.clone(), device_id: id_entry.clone(), email: email_entry.clone() });
+    let delete = Button::from_icon_name("edit-delete-symbolic");
+    delete.set_tooltip_text(Some("Удалить устройство"));
+    delete.set_has_frame(false);
+    delete.add_css_class("walter-assoc-delete");
+    {
+        let row = row.clone();
+        let list = list.clone();
+        let devices = devices.clone();
+        delete.connect_clicked(move |_| {
+            list.remove(&row.root);
+            if let Ok(mut rows) = devices.try_borrow_mut() {
+                rows.retain(|item| !Rc::ptr_eq(item, &row));
+            }
+        });
+    }
+    root.append(&id_entry);
+    root.append(&email_entry);
+    root.append(&delete);
+    list.append(&root);
+    if let Ok(mut rows) = devices.try_borrow_mut() {
+        rows.push(row);
+    }
+}
+
 fn collect_associations(form: &Form) -> Result<Vec<FileAssociation>, String> {
     let rows = form.associations.borrow();
     let mut out = Vec::new();
@@ -818,6 +900,28 @@ fn collect_associations(form: &Form) -> Result<Vec<FileAssociation>, String> {
                         .to_string(),
                 )
             }
+        }
+    }
+    Ok(out)
+}
+
+fn collect_devices(form: &Form) -> Result<Vec<RemoteDevice>, String> {
+    let mut out = Vec::new();
+    for row in form.devices.borrow().iter() {
+        let device_id = row.device_id.text().trim().to_string();
+        let email = row.email.text().trim().to_string();
+        match (device_id.is_empty(), email.is_empty()) {
+            (true, true) => continue,
+            (false, false) => {
+                if !email.contains('@') {
+                    return Err(format!("Некорректный Email устройства {device_id}."));
+                }
+                if out.iter().any(|device: &RemoteDevice| device.device_id == device_id) {
+                    return Err(format!("Device ID повторяется: {device_id}."));
+                }
+                out.push(RemoteDevice { device_id, email });
+            }
+            _ => return Err("Устройство заполнено частично: укажите Device ID и Email или удалите строку.".to_string()),
         }
     }
     Ok(out)
