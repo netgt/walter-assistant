@@ -4,6 +4,13 @@
 
 ## Статус
 
+v0.32.7:
+
+- remote execution изолирован от current: `conversation_home`, `conversation_new` и `conversation_load` запрещены до завершения;
+- задание остаётся в `remote-{source_device}` или явно заданной беседе;
+- OOM root cause не фиксируем без новых доказательств: ждём повторения с новыми step/tool logs; backend memory cap не добавлен;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.32.6:
 
 - remote conversation сохраняется сразу при принятии; initial card уже содержит «Открыть беседу»;

@@ -178,6 +178,10 @@ impl Agent {
             };
             schema_repairs = 0;
             match action.action.as_str() {
+                "conversation_home" | "conversation_new" | "conversation_load" if self.remote_execution => {
+                    self.msgs.push(json!({"role":"user","content":"Переключение беседы запрещено во время удалённого задания. Продолжай выполнение в текущей remote-беседе и верни результат через chat."}));
+                    continue;
+                }
                 "remote_send" if self.remote_execution => {
                     self.msgs.push(json!({"role":"user","content":"remote_send запрещён внутри удалённого задания: не пересылай его повторно. Выполни запрос ЛОКАЛЬНО на текущем устройстве и верни результат через chat."}));
                     status("Выполняю удалённое задание локально".to_string());
