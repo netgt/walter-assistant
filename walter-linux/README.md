@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.31.1:
+
+- новое принятое email-задание создаёт системное уведомление и persistent Home card с source_device и query;
+- отправленный результат создаёт отдельную системную notification и Home card с task_id/status/reply;
+- используется существующий `deliver_walter_task_event`, card сохраняется и появляется у открытых GTK subscribers;
+- duplicate/pending/restart не создают повторных уведомлений при уже обработанном результате;
+- live: задание + результат = 2 Home cards и 2 system Notify; после duplicate остаётся 2; тестовые cards затем удаляются;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.31.0 — связанные устройства по email:
 
 - отдельный блок настроек: device ID, Email, Password, IMAP/SMTP server:port, allowlist и poll interval;

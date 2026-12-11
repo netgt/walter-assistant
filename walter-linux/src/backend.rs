@@ -88,7 +88,7 @@ fn send_event(stream: &Arc<Mutex<UnixStream>>, event: UiEvent) -> Result<(), Str
 }
 
 #[derive(Default)]
-struct EventQueue {
+pub struct EventQueue {
     items: VecDeque<UiEvent>,
 }
 
@@ -128,7 +128,7 @@ impl EventQueue {
     }
 }
 
-type Clients = Arc<Mutex<Vec<Arc<Mutex<UnixStream>>>>>;
+pub type Clients = Arc<Mutex<Vec<Arc<Mutex<UnixStream>>>>>;
 
 fn is_home_background_event(event: &UiEvent) -> bool {
     matches!(event, UiEvent::Scoped { conversation, event }
@@ -395,6 +395,40 @@ fn deliver_walter_task_event(
     );
 }
 
+/// Новое удалённое email-задание: notification + persistent Home card.
+pub fn deliver_remote_task_event(
+    pool: &Arc<Mutex<ConversationPool>>,
+    clients: &Clients,
+    queue: &Arc<Mutex<EventQueue>>,
+    source_device: &str,
+    query: &str,
+) {
+    let preview = query.trim().chars().take(500).collect::<String>();
+    deliver_walter_task_event(
+        pool,
+        clients,
+        queue,
+        format!("[Удалённое задание от {source_device}]\n{preview}"),
+    );
+}
+
+/// Отправленный результат удалённого задания: notification + persistent Home card.
+pub fn deliver_remote_result_event(
+    pool: &Arc<Mutex<ConversationPool>>,
+    clients: &Clients,
+    queue: &Arc<Mutex<EventQueue>>,
+    task_id: &str,
+    reply: &str,
+) {
+    let preview = reply.trim().chars().take(500).collect::<String>();
+    deliver_walter_task_event(
+        pool,
+        clients,
+        queue,
+        format!("[Результат удалённого задания {task_id}]\n{preview}"),
+    );
+}
+
 struct StreamHandle {
     child: Arc<Mutex<std::process::Child>>,
 }
@@ -504,7 +538,7 @@ pub fn run_daemon() -> Result<(), String> {
     let (background_sender, background_receiver) = std::sync::mpsc::channel::<UiEvent>();
     crate::background::run_worker(background_sender);
     start_external_background();
-    crate::remote_mail::spawn_remote_mail_worker(pool.clone());
+    crate::remote_mail::spawn_remote_mail_worker(pool.clone(), clients.clone(), queue.clone());
     {
         let pool = pool.clone();
         let clients = clients.clone();
