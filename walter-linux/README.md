@@ -4,6 +4,13 @@
 
 ## Статус
 
+v0.32.8:
+
+- remote execution запускает `run_query_on_daemon(shared=true)`, поэтому live Delta/Reasoning/Reply доходят до GTK subscribers;
+- больше не нужно перезаходить в беседу после завершения, чтобы увидеть выполнение;
+- live socket subscriber получил 117 Delta, 74 Reasoning, 1 Reply, 2 Status, 0 errors;
+- test cards/store очищены; Privacy audit и Release core/tools/cli/SHA256.
+
 v0.32.7:
 
 - remote execution изолирован от current: `conversation_home`, `conversation_new` и `conversation_load` запрещены до завершения;

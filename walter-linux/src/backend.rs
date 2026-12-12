@@ -1025,7 +1025,7 @@ pub fn execute_remote_agent_query(
         }
         let _ = sender.send(Err("Agent loop завершился без финального ответа.".to_string()));
     });
-    let result = run_query_on_daemon(query, conversation, writer, pool, clients, false);
+    let result = run_query_on_daemon(query, conversation, writer, pool, clients, true);
     let result = match result {
         Err(message) => Err(message),
         Ok(()) => receiver.recv().unwrap_or_else(|_| Err("Не удалось получить ответ Agent loop.".to_string())),
