@@ -2850,8 +2850,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                         processing = eventSuggestionLoading.contains(r.key),
                                         onProcess = { processEventSuggestion(r.event, r.key) },
                                         onSuggestion = { prompt -> input = prompt },
-                                        onHeaderClick = {
+                                        onHeaderLongClick = {
                                             selectedEvent = if (selectedEvent == r.event) null else r.event
+                                        },
+                                        onHeaderClick = {
                                             // только сворачивание/разворачивание — экран не перематываем
                                             toggleEvent(r.key)
                                         }
@@ -6294,6 +6296,7 @@ private fun EventBlock(
     processing: Boolean = false,
     onProcess: () -> Unit = {},
     onSuggestion: (String) -> Unit = {},
+    onHeaderLongClick: () -> Unit = {},
     onHeaderClick: () -> Unit
 ) {
     val ctx = LocalContext.current
@@ -6312,7 +6315,7 @@ private fun EventBlock(
                 color = if (highlighted) DsBlue else DsBorder,
                 shape = RoundedCornerShape(13.dp)
             )
-            .clickable(onClick = onHeaderClick)
+            .combinedClickable(onClick = onHeaderClick, onLongClick = onHeaderLongClick)
             .onGloballyPositioned { onHeight(it.size.height) }
             .padding(12.dp)
     ) {
