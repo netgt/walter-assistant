@@ -207,6 +207,7 @@ internal val READ_TOOLS = listOf(
     ToolDesc("mail_download", "Скачиваю вложение…", "скачать вложение письма по UID; query JSON: accountId/account, uid, attachment, to (папка назначения, по умолчанию Download/walter-mail); файл показывается карточкой"),
     ToolDesc("mail_send", "Отправляю письмо…", "отправка через SMTP с вложениями; query JSON: accountId/account, to, subject, body, attachments, confirmed=true только после ask_confirm и текстового подтверждения пользователя"),
     ToolDesc("remote_task", "Отправляю удалённое задание…", "асинхронное задание на другое устройство Walter по email; получатель ВСЕГДА берётся из Remote Tasks настроек, а НЕ из search_history. target (email/alias, необязателен — по умолчанию единственный peer), targetDevice (device_id), query, conversation?, confirmed=true только после ask_confirm и подтверждения пользователя"),
+    ToolDesc("mail_delete", "Удаляю письмо…", "удалить письмо по UID из INBOX/папки; query JSON: accountId/account, uid, folder?, confirmed=true только после ask_confirm и подтверждения пользователя"),
     ToolDesc("tg_chats", "Читаю Telegram-чаты…", "список чатов, групп и каналов через TDLib; query — фильтр по названию или JSON {query,limit}; возвращает id, тип и последнее сообщение"),
     ToolDesc("tg_refresh", "Обновляю Telegram без cache…", "принудительная свежая история через TDLib client с useMessageDatabase=false на той же сессии; query JSON: chat, count"),
     ToolDesc("tg_history", "Читаю Telegram…", "история чата/группы/канала через TDLib; query JSON: chat (id/@username/название), count 1..100; сообщения содержат id и fileId вложений"),
@@ -227,6 +228,7 @@ internal val READ_TOOLS = listOf(
     ToolDesc("doc_diff", "Сравниваю версии документа…", "структурный diff двух документов; query — JSON {oldPath, newPath}: сопоставление секций и строк, добавлено/удалено/изменено/перемещено; смысл изменений затем объясни пользователю сам"),
     ToolDesc("write_file", "Записываю файл…", "полная перезапись файла: весь новый текст целиком в new (path — путь); поддерживаются text, docx, xlsx, pptx, pdf"),
     ToolDesc("create_file", "Создаю файл…", "создать новый файл с полным содержимым из new (path — полный путь с именем); откажет, если файл уже есть; text/docx/xlsx/pptx/pdf"),
+    ToolDesc("file_delete", "Удаляю локальный файл…", "удалить локальный файл или папку по path; ask_confirm + confirmed=true обязательны, корень хранилища запрещён"),
     ToolDesc("disk_list", "Читаю папку на Диске…", "содержимое папки Яндекс Диска (путь папки — в query; пусто — корень Диска): имена, размеры, даты, полные пути; при нескольких аккаунтах — сводка по всем; показывается карточками (папку можно открыть тапом, файл — раскрыть и скачать)"),
     ToolDesc("disk_files", "Ищу файл на Диске…", "поиск файла по имени на всём Яндекс Диске (имя — в query); отдаёт полные пути; при нескольких аккаунтах — по всем; результаты — карточками (файл раскрывается тапом)"),
     ToolDesc("disk_read", "Читаю файл с Диска…", "полное содержимое файла с Яндекс Диска (путь файла — в query; первый настроенный аккаунт); текстовые и офисные форматы docx/xlsx/pptx/pdf; файлы больше 10 МБ не читаются — используй disk_download"),
@@ -3259,6 +3261,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 - read_mail: письма из всех настроенных почтовых аккаунтов по IMAP ("query" — сколько последних писем с каждого, по умолчанию 10); с вложениями возвращает UID и имена файлов
 - mail_download: скачать вложение письма; "query" — JSON {"accountId":"id аккаунта","uid":123,"attachment":"имя файла","to":"папка назначения (необязательно)"}
 - remote_task: ЕДИНСТВЕННЫЙ способ создать асинхронное задание другому устройству Walter по email. Не используй mail_send для remote tasks. Получатель берётся из Remote Tasks настроек, НЕ из search_history. Если target не указан, используется единственный peer из настроек. query JSON: target (email/alias, опционально), targetDevice (точный device_id), query (текст задания), conversation?, confirmed=true. Сначала ask_confirm с target/device/text, затем remote_task с confirmed=true.
+- mail_delete: удалить письмо по UID; query JSON accountId/account, uid, folder, confirmed=true только после ask_confirm
+- file_delete: удалить локальный файл/папку по path; ask_confirm + confirmed=true обязательны, корень запрещён
 - mail_send: отправить письмо через SMTP с файлом; "query" — JSON {"accountId":"id аккаунта","to":"адресат","subject":"тема","body":"текст","attachments":["/полный/путь"],"confirmed":true}. Перед отправкой ОБЯЗАТЕЛЬНО сначала вызови ask_confirm с получателем, темой и вложениями; только после текстового «подтверди» пользователя повтори mail_send с confirmed=true
 - tg_chats: список чатов/групп/каналов через TDLib; "query" — фильтр по названию или JSON {"query":"","limit":50}; возвращает числовые id
 - tg_refresh: для запросов «последние/свежие посты/сообщения» используй tg_refresh вместо tg_history. Он создаёт новый TDLib client с useMessageDatabase=false на той же сессии и не берёт stale local cache. query JSON: chat, count.
@@ -4580,6 +4584,52 @@ $mem
         }.getOrElse { "Удалённое задание не создано: ${it.message ?: it.javaClass.simpleName}" }
     }
 
+    private suspend fun fileDeleteData(query: String): String {
+        val o = runCatching { JSONObject(query) }.getOrNull()
+        val path = o?.optString("path")?.ifBlank { o.optString("query") } ?: query.trim()
+        if (path.isBlank()) return "Для file_delete нужен path. Сначала ask_confirm, затем confirmed=true."
+        val payload = JSONObject().put("path", path).toString()
+        if (o?.optBoolean("confirmed", false) != true) {
+            ActionConfirmation.prepare("file_delete", payload, replayQuery = query)
+            return "Удаление НЕ выполнено. Сначала ask_confirm с путём, затем file_delete с confirmed=true."
+        }
+        if (!ActionConfirmation.consume("file_delete", payload)) {
+            ActionConfirmation.prepare("file_delete", payload, replayQuery = query)
+            return "Подтверждение удаления отсутствует, использовано или путь изменился. Вызови ask_confirm заново."
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching { FileStore.deletePath(path) }
+                .getOrElse { "Удаление не выполнено: ${it.message ?: it.javaClass.simpleName}" }
+        }
+    }
+
+    private suspend fun mailDeleteData(query: String): String {
+        val o = runCatching { JSONObject(query) }.getOrNull()
+            ?: return "Для mail_delete нужен JSON: accountId/account, uid, folder; после ask_confirm добавь confirmed=true."
+        val accountIdRaw = o.optString("accountId").ifBlank { o.optString("account") }
+        val uid = o.optLong("uid", 0L)
+        val folder = o.optString("folder", "INBOX").ifBlank { "INBOX" }
+        val payload = JSONObject().put("accountId", accountIdRaw).put("uid", uid).put("folder", folder).toString()
+        if (!o.optBoolean("confirmed", false)) {
+            ActionConfirmation.prepare("mail_delete", payload, replayQuery = query)
+            return "Письмо НЕ удалено. Сначала ask_confirm с аккаунтом, UID и папкой, затем mail_delete с confirmed=true."
+        }
+        if (!ActionConfirmation.consume("mail_delete", payload)) {
+            ActionConfirmation.prepare("mail_delete", payload, replayQuery = query)
+            return "Подтверждение удаления письма отсутствует, использовано или данные изменились. Вызови ask_confirm заново."
+        }
+        val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+        val accounts = MailAccounts.fromJson(SecurePrefs.read(this, prefs, Prefs.KEY_MAIL_ACCOUNTS, ""))
+        val account = accounts.firstOrNull { it.id == accountIdRaw.toLongOrNull() || it.user.equals(accountIdRaw, true) }
+            ?: accounts.firstOrNull() ?: return "Почта не настроена."
+        if (uid <= 0L) return "Нужен корректный UID письма."
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                MailStore.deleteMessage(account.host, account.port, account.user, account.pass, account.ssl, uid, folder)
+            }.getOrElse { "Удаление письма не выполнено: ${it.message ?: it.javaClass.simpleName}" }
+        }
+    }
+
     private fun telegramPayload(action: String, o: JSONObject): String {
         val normalized = JSONObject()
             .put("chat", o.optString("chat").ifBlank { o.optString("to") }.trim())
@@ -5468,6 +5518,8 @@ $mem
         "read_mail"   -> readMailData(a.query ?: "10", onEvents)
         "mail_download" -> mailDownloadData(a.query ?: "", onFiles)
         "mail_send"   -> mailSendData(a.query ?: "")
+        "mail_delete" -> mailDeleteData(a.query ?: "")
+        "file_delete" -> fileDeleteData(a.query ?: "")
         "remote_task" -> remoteTaskData(a.query ?: "")
         "tg_chats"    -> telegramChatsData(a.query ?: "")
         "tg_history"  -> telegramHistoryData(a.query ?: "", onEvents)
