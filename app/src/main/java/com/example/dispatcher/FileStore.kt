@@ -76,6 +76,19 @@ object FileStore {
             }
     }
 
+    /** Удаление по явному canonical path; корень хранилища нельзя удалить. */
+    fun deletePath(path: String): String {
+        val raw = path.trim()
+        require(raw.isNotBlank()) { "Не указан путь для удаления" }
+        val target = File(raw).canonicalFile
+        require(target.exists()) { "Файл или папка не существует: ${target.absolutePath}" }
+        val rootPath = runCatching { storageRoot().canonicalPath }.getOrNull()
+        require(target.absolutePath != rootPath) { "Нельзя удалить корень хранилища" }
+        val deleted = if (target.isDirectory) target.deleteRecursively() else target.delete()
+        require(deleted) { "Не удалось удалить: ${target.absolutePath}" }
+        return "Удалено: ${target.absolutePath}"
+    }
+
     /** Найти папку: абсолютный путь, путь от корня или поиск по имени. */
     fun resolveDir(root: File, nameOrPath: String): File? {
         val q = nameOrPath.trim()

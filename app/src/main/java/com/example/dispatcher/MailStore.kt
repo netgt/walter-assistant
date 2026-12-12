@@ -7,6 +7,7 @@ import java.util.Properties
 import javax.mail.Authenticator
 import javax.mail.BodyPart
 import javax.mail.Folder
+import javax.mail.Flags
 import javax.mail.Message
 import javax.mail.PasswordAuthentication
 import javax.mail.Session
@@ -311,6 +312,26 @@ object MailStore {
     private fun formatDate(d: Date?): String = d?.let {
         SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(it)
     } ?: ""
+
+    /** Удаление письма по UID: помечает DELETED и выполняет expunge при закрытии папки. */
+    fun deleteMessage(
+        host: String, port: Int, user: String, pass: String, ssl: Boolean,
+        uid: Long, folderName: String = "INBOX"
+    ): String {
+        val store = connect(host, port, user, pass, ssl)
+        return try {
+            val folder = store.getFolder(folderName)
+            folder.open(Folder.READ_WRITE)
+            val uidFolder = folder as UIDFolder
+            val message = uidFolder.getMessageByUID(uid)
+                ?: throw IllegalArgumentException("Письмо с UID $uid не найдено")
+            message.setFlag(Flags.Flag.DELETED, true)
+            folder.close(true)
+            "Письмо удалено: $folderName / UID $uid"
+        } finally {
+            runCatching { store.close() }
+        }
+    }
 
     fun formatItems(items: List<MailItem>): String {
         if (items.isEmpty()) return "Писем нет (ящик пуст)."
