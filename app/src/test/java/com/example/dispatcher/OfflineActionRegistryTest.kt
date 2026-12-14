@@ -12,6 +12,7 @@ class OfflineActionRegistryTest {
         assertEquals("MAX", OfflineActionRegistry.plan("открой MAX").query)
         assertEquals("Download", OfflineActionRegistry.plan("глянь, что там в загрузках").query)
         assertEquals("read_pushes", OfflineActionRegistry.plan("посмотри последние пуши и скажи вкратце").action)
+        assertEquals("find_files", OfflineActionRegistry.plan("что в последнем pdf").action)
     }
 
     @Test

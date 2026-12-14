@@ -5567,15 +5567,24 @@ $mem
         val tools: Set<String> = emptySet()
     )
 
+    private suspend fun offlineAnalyze(instruction: String, data: String): String {
+        val generated = LocalModelLifecycle.generate(this, instruction, data)
+        return if (generated.isNotBlank()) generated
+        else "Данные получены. Для краткого анализа установи Qwen3 в настройках Offline.\n\n$data"
+    }
+
     private suspend fun offlineDispatch(raw: String): OfflineExecution {
         val plan = OfflineActionRegistry.plan(raw)
         DebugLog.log("offline", "intent=${plan.intent} action=${plan.action}")
         if (plan.action == null) return OfflineExecution(plan.reason ?: "Офлайн: запрос не поддерживается.")
         if (plan.action == "selected_event") {
             val context = raw.substringAfter("Выбранное событие:").trim()
-            return OfflineExecution("Выбранное событие (офлайн):\n$context")
+            return OfflineExecution(offlineAnalyze("Коротко скажи, что важного в выбранном событии", context))
         }
-        if (plan.action == "offline_mail_cache") return OfflineExecution(OfflineMailCache.read(this))
+        if (plan.action == "offline_mail_cache") {
+            val data = OfflineMailCache.read(this)
+            return OfflineExecution(if (plan.summary) offlineAnalyze("Коротко расскажи, что важного в сохранённых письмах", data) else data)
+        }
         if (plan.action == "open_app") return OfflineExecution(openApp(plan.query), tools = setOf("open_app"))
         val events = mutableListOf<EventInfo>()
         val files = mutableListOf<FileRef>()
@@ -5584,7 +5593,18 @@ $mem
             onFiles = { files += it },
             onEvents = { events += it }
         )
-        val reply = if (plan.summary && events.isNotEmpty()) OfflineSummary.events(events) else result
+        val reply = if (plan.summary) {
+            val instruction = when (plan.intent) {
+                OfflineIntent.READ_PUSHES -> "Коротко расскажи, что важного в последних уведомлениях"
+                OfflineIntent.READ_SMS -> "Коротко расскажи, что важного в последних SMS"
+                OfflineIntent.READ_DIR, OfflineIntent.READ_FILES, OfflineIntent.FIND_FILES -> "Коротко перечисли, что находится в этих файлах"
+                OfflineIntent.READ_FILE -> "Скажи, что написано в этом документе"
+                OfflineIntent.READ_CALENDAR -> "Коротко перечисли ближайшие дела и события"
+                OfflineIntent.SEARCH_HISTORY -> "Коротко скажи, что сохранено в памяти"
+                else -> "Коротко опиши полученные данные"
+            }
+            offlineAnalyze(instruction, result)
+        } else result
         return OfflineExecution(reply, events, files, setOf(plan.action))
     }
 
@@ -7062,6 +7082,27 @@ private fun ToolSettingCard(
 }
 
 @Composable
+private fun OfflineModelBlock() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf(LocalModelLifecycle.status(ctx)) }
+    var busy by remember { mutableStateOf(false) }
+    Text("Локальная Qwen для кратких offline-ответов. Модель скачивается один раз и используется только для digest/read-content.", fontSize = 12.sp, color = DsHint)
+    Spacer(Modifier.height(8.dp))
+    Text(status, fontSize = 12.sp, color = DsText)
+    Spacer(Modifier.height(8.dp))
+    Button(onClick = {
+        busy = true
+        scope.launch {
+            status = LocalModelLifecycle.ensureInstalled(ctx)
+            busy = false
+        }
+    }, enabled = !busy) {
+        Text(if (busy) "Скачиваю…" else "Скачать / проверить Qwen3")
+    }
+}
+
+@Composable
 private fun RemoteMailBlock() {
     val ctx = LocalContext.current
     val prefs = ctx.getSharedPreferences(Prefs.NAME, android.content.Context.MODE_PRIVATE)
@@ -7645,6 +7686,10 @@ private fun SettingsScreen(
 
             SettingsCard("Remote Tasks") {
                 RemoteMailBlock()
+            }
+
+            SettingsCard("Offline") {
+                OfflineModelBlock()
             }
 
             SettingsCard("Инструменты") {

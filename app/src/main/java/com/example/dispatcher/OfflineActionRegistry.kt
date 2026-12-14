@@ -35,6 +35,10 @@ object OfflineActionRegistry {
     }
 
     fun plan(raw: String): OfflinePlan {
+        if (Regex("(?i)удали|удалить|delete").containsMatchIn(raw)) {
+            return OfflinePlan(OfflineIntent.UNSUPPORTED,
+                reason = "Офлайн удаление не выполняется через classifier. Для этого запроса нужна сеть и подтверждение.")
+        }
         val c = OfflineIntentClassifier.classify(raw)
         val summary = c.summary
         return when (c.intent) {
@@ -48,8 +52,12 @@ object OfflineActionRegistry {
             OfflineIntent.FIND_FILES -> OfflinePlan(c.intent, "find_files", raw.substringAfter("найди").substringAfter("поищи").trim(), summary = summary)
             OfflineIntent.READ_FILE -> {
                 val path = Regex("(/[A-Za-z0-9_./-]+)").find(raw)?.value.orEmpty()
-                if (path.isBlank()) OfflinePlan(c.intent, reason = "Офлайн: укажи точный путь к файлу.")
-                else OfflinePlan(c.intent, "read_file", path = path, summary = summary)
+                when {
+                    path.isNotBlank() -> OfflinePlan(c.intent, "read_file", path = path, summary = summary)
+                    raw.contains("последн", true) || raw.contains("pdf", true) ->
+                        OfflinePlan(c.intent, "find_files", if (raw.contains("pdf", true)) "pdf" else "", summary = true)
+                    else -> OfflinePlan(c.intent, reason = "Офлайн: укажи точный путь к файлу или выбери документ.")
+                }
             }
             OfflineIntent.ALERT_LIST -> OfflinePlan(c.intent, "alert_list", summary = summary)
             OfflineIntent.ALERT_ENABLE -> OfflinePlan(c.intent, "alert_enable", alertEnable(raw), summary = summary)

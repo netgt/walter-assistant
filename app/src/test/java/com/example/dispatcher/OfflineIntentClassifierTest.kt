@@ -8,6 +8,9 @@ class OfflineIntentClassifierTest {
     @Test
     fun recognizesOfflineIntentsWithoutExactCommands() {
         assertEquals(OfflineIntent.READ_PUSHES, OfflineIntentClassifier.classify("покажи пуши").intent)
+        assertEquals(OfflineIntent.READ_PUSHES, OfflineIntentClassifier.classify("что там в пушах").intent)
+        assertEquals(OfflineIntent.READ_SMS, OfflineIntentClassifier.classify("что там в смс").intent)
+        assertEquals(OfflineIntent.READ_FILE, OfflineIntentClassifier.classify("что в последнем pdf").intent)
         assertEquals(OfflineIntent.READ_PUSHES, OfflineIntentClassifier.classify("посмотри последние пуши и скажи вкратце").intent)
         assertEquals(OfflineIntent.READ_DIR, OfflineIntentClassifier.classify("глянь, что там в загрузках").intent)
         assertEquals(OfflineIntent.READ_SMS, OfflineIntentClassifier.classify("покажи смс").intent)

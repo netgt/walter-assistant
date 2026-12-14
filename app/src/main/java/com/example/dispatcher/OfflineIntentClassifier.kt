@@ -26,9 +26,13 @@ object OfflineIntentClassifier {
         Example(OfflineIntent.READ_PUSHES, "покажи пуши"), Example(OfflineIntent.READ_PUSHES, "что мне прилетело"),
         Example(OfflineIntent.READ_PUSHES, "посмотри последние уведомления"), Example(OfflineIntent.READ_PUSHES, "что там в уведомлениях"),
         Example(OfflineIntent.READ_PUSHES, "посмотри последние пуши и скажи вкратце"), Example(OfflineIntent.READ_PUSHES, "прочитай пуши"),
+        Example(OfflineIntent.READ_PUSHES, "что там в пушах"), Example(OfflineIntent.READ_PUSHES, "покажи дайджест по пушам"),
+        Example(OfflineIntent.READ_PUSHES, "что нового в уведомлениях"), Example(OfflineIntent.READ_PUSHES, "глянь уведомления"),
         Example(OfflineIntent.READ_SMS, "покажи смс"), Example(OfflineIntent.READ_SMS, "покажи сообщения"),
         Example(OfflineIntent.READ_SMS, "прочитай последние sms"), Example(OfflineIntent.READ_SMS, "что в сообщениях"),
         Example(OfflineIntent.READ_SMS, "покажи смс от банка"), Example(OfflineIntent.READ_SMS, "прочитай текстовые сообщения"),
+        Example(OfflineIntent.READ_SMS, "что там в смс"), Example(OfflineIntent.READ_SMS, "покажи дайджест по смс"),
+        Example(OfflineIntent.READ_SMS, "что нового в сообщениях"), Example(OfflineIntent.READ_SMS, "глянь сообщения"),
         Example(OfflineIntent.READ_MAIL, "покажи почту"), Example(OfflineIntent.READ_MAIL, "проверь письма"),
         Example(OfflineIntent.READ_MAIL, "что в сохранённой почте"), Example(OfflineIntent.READ_MAIL, "покажи последние письма"),
         Example(OfflineIntent.READ_MAIL, "прочитай письмо"), Example(OfflineIntent.READ_MAIL, "что пришло на email"),
@@ -37,6 +41,8 @@ object OfflineIntentClassifier {
         Example(OfflineIntent.READ_DIR, "покажи файлы в download"), Example(OfflineIntent.READ_DIR, "что в загрузках"),
         Example(OfflineIntent.READ_DIR, "покажи содержимое папки"), Example(OfflineIntent.READ_DIR, "глянь что там в загрузках"),
         Example(OfflineIntent.READ_DIR, "список файлов в documents"), Example(OfflineIntent.READ_DIR, "что лежит в папке"),
+        Example(OfflineIntent.READ_DIR, "что нового в загрузках"), Example(OfflineIntent.READ_DIR, "что там в загрузках"),
+        Example(OfflineIntent.READ_FILE, "что в последнем pdf"), Example(OfflineIntent.READ_FILE, "о чём последний документ"),
         Example(OfflineIntent.READ_FILES, "покажи последние файлы"), Example(OfflineIntent.READ_FILES, "какие файлы скачаны"),
         Example(OfflineIntent.READ_FILES, "покажи документы на устройстве"), Example(OfflineIntent.READ_FILES, "последние загруженные файлы"),
         Example(OfflineIntent.FIND_FILES, "найди документ с отчётом"), Example(OfflineIntent.FIND_FILES, "найди файл"),
@@ -62,13 +68,17 @@ object OfflineIntentClassifier {
         Example(OfflineIntent.UNSUPPORTED, "сделай сложный анализ документов"), Example(OfflineIntent.UNSUPPORTED, "отправь задание на компьютер")
     )
 
-    private val summaryRx = Regex("вкратце|кратко|что там|что важного|суть|основное", RegexOption.IGNORE_CASE)
+    private val summaryRx = Regex("вкратце|кратко|что там|что важного|суть|основное|дайджест|сводка|главное|о чем|о чём", RegexOption.IGNORE_CASE)
 
     private fun tokens(text: String): List<String> {
         val words = text.lowercase().replace('ё', 'е')
             .replace(Regex("[^a-zа-я0-9/._-]+"), " ")
             .trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-        return words + words.zipWithNext { a, b -> "$a $b" }
+        val bigrams = words.zipWithNext { a, b -> "$a $b" }
+        val trigrams = words.filter { it.length >= 4 }.flatMap { w ->
+            (0..w.length - 3).map { i -> "~" + w.substring(i, i + 3) }
+        }
+        return words + bigrams + trigrams
     }
 
     private val model by lazy {
