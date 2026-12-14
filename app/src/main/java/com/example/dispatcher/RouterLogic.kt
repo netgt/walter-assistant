@@ -28,7 +28,8 @@ data class FileRef(
     val size: Long,
     val isDir: Boolean = false,
     val diskPath: String? = null, // путь на Яндекс Диске (карточка Диска вместо локальной)
-    val diskAcc: String? = null   // логин аккаунта Диска, которому принадлежит файл
+    val diskAcc: String? = null,  // логин аккаунта Диска, которому принадлежит файл
+    val url: String? = null       // внешний источник картинки
 )
 
 data class Msg(

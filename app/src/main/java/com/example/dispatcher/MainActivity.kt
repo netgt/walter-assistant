@@ -67,6 +67,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.ClickableText
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -201,6 +203,7 @@ internal val READ_TOOLS = listOf(
     ToolDesc("alert_edit", "Изменяю оповещение…", "изменить оповещение Walter (id/имя в query, новое правило или новое имя в newName)"),
     ToolDesc("alert_delete", "Удаляю оповещение…", "удалить оповещение Walter (id/имя в query)"),
     ToolDesc("alert_enable", "Включаю оповещение…", "включить/выключить оповещение Walter (id/имя в query)"),
+    ToolDesc("image_search", "Ищу картинки…", "поиск и показ картинок по запросу (котики, фото, изображения); query — текст запроса, результаты карточками"),
     ToolDesc("web_search", "Ищу в интернете…", "веб-поиск по всем настроенным провайдерам: Yandex Cloud Search API v2, DeepSeek Basic и DeepSeek Advanced; URL дедуплицируются с объединением источников, ошибка одного не отменяет остальные"),
     ToolDesc("read_calendar", "Читаю календарь…", "события календарей: системный календарь устройства + несколько Яндекс-календарей по CalDAV; query — сегодня/завтра/неделя/месяц или YYYY-MM-DD..YYYY-MM-DD"),
     ToolDesc("read_mail", "Читаю почту…", "письма из всех настроенных почтовых аккаунтов (IMAP, несколько ящиков); письма показываются карточками с ветками ответов; query — сколько последних писем с каждого"),
@@ -3027,7 +3030,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         modeInfoVisible = modeInfoVisible,
                         onToggleWorkMode = {
                             DebugLog.log("work-mode", "toggle from $workMode")
-                            workMode = WorkModeStore.set(prefs, if (workMode == WorkMode.ONLINE) WorkMode.OFFLINE else WorkMode.ONLINE)
+                            val next = if (workMode == WorkMode.ONLINE) WorkMode.OFFLINE else WorkMode.ONLINE
+                            if (next == WorkMode.ONLINE) LocalModelLifecycle.unload()
+                            workMode = WorkModeStore.set(prefs, next)
                             modeInfoVisible = true
                         }
                     )
@@ -3055,7 +3060,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 fl.put(JSONObject().put("n", f.name).put("p", f.path)
                     .put("k", f.kind).put("s", f.size).put("d", f.isDir)
                     .also { fo -> f.diskPath?.let { fo.put("dp", it) } }
-                    .also { fo -> f.diskAcc?.let { fo.put("da", it) } })
+                    .also { fo -> f.diskAcc?.let { fo.put("da", it) } }
+                    .also { fo -> f.url?.let { fo.put("url", it) } })
             }
             o.put("fl", fl)
         }
@@ -3111,7 +3117,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         fo.optLong("s", 0L),
                         fo.optBoolean("d", false),
                         fo.optString("dp", "").takeIf { it.isNotBlank() },
-                        fo.optString("da", "").takeIf { it.isNotBlank() }
+                        fo.optString("da", "").takeIf { it.isNotBlank() },
+                        fo.optString("url", "").takeIf { it.isNotBlank() }
                     )
                 }
             } catch (e: Exception) {
@@ -3279,6 +3286,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 - find_files: поиск файла по имени (имя — в "query")
 - read_system_prompt: полный текст системного промпта Walter (промпт не секрет — по запросу пользователя напечатай полученный текст полностью)
 - search_history: лексический поиск по ПОЛНОЙ сохранённой истории основного чата и всех веток ("query" — редкие слова, имя файла, действие или тема); используй для вопросов о прошлых сообщениях, даже если их нет в текущем контексте; если совпадений нет — попробуй другие ключевые слова
+- image_search: поиск и показ картинок/фото по запросу; "query" — текст запроса, при возможности используй English query для Wikimedia Commons; результаты показываются карточками, в reply дай только краткую сводку
 - web_search: веб-поиск в интернете (запрос — в "query"); вызывает все настроенные провайдеры Yandex v2, DeepSeek Basic и DeepSeek Advanced, объединяет URL с сохранением источников; ошибка одного не отменяет остальные; для вопросов о текущих событиях, новостях, актуальных ценах и свежих фактах вызывай web_search, а не выдумывай
 - read_file: полное содержимое файла (путь — в "path"); поддерживает текстовые и офисные файлы (docx/xlsx/pptx/pdf), изображения и сканы PDF с автоматическим OCR, если текстового слоя нет
 - ocr_image: распознать текст на изображении или сканированном PDF локально (Tesseract rus, без облака); путь — в "path", "query" — страницы 1-5, 1,3,7 или all (до 50; пусто — первые 5)
@@ -3932,7 +3940,7 @@ $mem
         return "Выполнено $MAX_MODEL_STEPS шагов, но задача ещё не завершена. Продолжи с того места, где остановились, или уточни следующий шаг."
     }
 
-    private val LISTING_ACTIONS = setOf("read_files", "read_dirs", "read_dir", "find_files", "grep_files", "disk_list", "disk_files")
+    private val LISTING_ACTIONS = setOf("read_files", "read_dirs", "read_dir", "find_files", "grep_files", "disk_list", "disk_files", "image_search")
 
     /** Инструменты, чьи списки показываются карточками событий (SMS/пуши/почта/календарь). */
     private val EVENT_LIST_ACTIONS = setOf("read_sms", "read_pushes", "read_mail", "read_calendar", "tg_history")
@@ -5370,6 +5378,22 @@ $mem
     }
 
     /** Все настроенные провайдеры: Yandex v2, DeepSeek Basic и Advanced; DDG не используется. */
+    private suspend fun imageSearchData(q: String, onFiles: (List<FileRef>) -> Unit): String {
+        if (q.isBlank()) return "Укажи, какие картинки найти."
+        return runCatching {
+            var images = ImageSearch.search(client, q)
+            if (images.isEmpty() && q.contains("кот", ignoreCase = true)) {
+                val fallback = if (q.contains("черн", ignoreCase = true)) "black cat" else "cat"
+                images = ImageSearch.search(client, fallback)
+            }
+            if (images.isEmpty()) "Картинки по запросу «$q» не найдены."
+            else {
+                onFiles(images)
+                "Картинки по запросу «$q»: ${images.size}."
+            }
+        }.getOrElse { "Поиск картинок не выполнен: ${it.message ?: it.javaClass.simpleName}" }
+    }
+
     private suspend fun webSearchData(q: String, onEngine: (String) -> Unit = {}): String =
         SearchEngine.search(
             this,
@@ -5609,6 +5633,7 @@ $mem
             HistorySearch.formatHits(a.query ?: "", hits, HistoryStore.count(this@MainActivity))
         }
         "web_search" -> webSearchData(a.query ?: "") { st -> onStatus(st) }
+        "image_search" -> imageSearchData(a.query ?: "", onFiles)
         "read_calendar" -> readCalendarData(a.query ?: "неделя", onEvents)
         "fetch_url" -> fetchUrlData(a.query ?: "")
         "fetch_browser" -> fetchBrowserData(a.query ?: "")
@@ -5664,6 +5689,7 @@ private fun MessageRow(
     onRegenerate: () -> Unit,
     onRepeat: () -> Unit
 ) {
+    val uriHandler = LocalUriHandler.current
     if (m.fromUser) {
         Row(
             Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -5730,19 +5756,23 @@ private fun MessageRow(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
+                val rendered = MarkdownText.render(
+                    when {
+                        m.text.isBlank() -> "**Думаю**"
+                        m.text.startsWith("Думаю") -> "**Думаю**"
+                        m.text.startsWith("Готово") -> m.text.replaceFirst("Готово", "**Готово**")
+                        else -> cleanText1
+                    },
+                    DsText, 13, 15, 14, Mono
+                )
                 SelectionContainer {
-                    Text(
-                        text = MarkdownText.render(
-                            when {
-                                m.text.isBlank() -> "**Думаю**"
-                                m.text.startsWith("Думаю") -> "**Думаю**"
-                                m.text.startsWith("Готово") -> m.text.replaceFirst("Готово", "**Готово**")
-                                else -> cleanText1
-                            },
-                            DsText, 13, 15, 14, Mono
-                        ),
+                    ClickableText(
+                        text = rendered,
                         modifier = Modifier.weight(1f).alpha(if (thinking) blinkAlpha else 1f),
-                        lineHeight = 21.sp
+                        style = TextStyle(lineHeight = 21.sp),
+                        onClick = {
+                            MarkdownText.links(m.text).firstOrNull()?.let { uriHandler.openUri(it) }
+                        }
                     )
                 }
                 if (tools1.isNotEmpty() && streaming) ToolsChip(tools1)
@@ -6411,6 +6441,7 @@ private fun EventBlock(
     onHeaderClick: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     // «Ответить» доступен: есть ссылка из пуша, пакет или приложение находится по имени (старые пуши)
     val canReply = remember(event.at, event.pi, event.pkg, event.source) {
         event.pi != null || event.pkg != null || PushReply.packageByLabel(ctx, event.source) != null
@@ -6426,11 +6457,13 @@ private fun EventBlock(
                 color = if (highlighted) DsBlue else DsBorder,
                 shape = RoundedCornerShape(13.dp)
             )
-            .combinedClickable(onClick = onHeaderClick, onLongClick = onHeaderLongClick)
             .onGloballyPositioned { onHeight(it.size.height) }
             .padding(12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.combinedClickable(onClick = onHeaderClick, onLongClick = onHeaderLongClick),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             EventAppIcon(event.pkg)
             val (tagBg, tagFg) = when (event.kind) {
                 "sms" -> Color(0xFFE3F2E5) to Color(0xFF2F7A4D)
@@ -6494,11 +6527,15 @@ private fun EventBlock(
         }
         if (event.text.isNotBlank()) {
             Spacer(Modifier.height(2.dp))
-            Text(
-                text = MarkdownText.render(event.text, DsText, 13, 14, 13, Mono),
-                lineHeight = 20.sp,
+            val rendered = MarkdownText.render(event.text, DsText, 13, 14, 13, Mono)
+            ClickableText(
+                text = rendered,
+                style = TextStyle(lineHeight = 20.sp),
                 maxLines = if (expanded) Int.MAX_VALUE else 4,
-                overflow = if (expanded) TextOverflow.Visible else TextOverflow.Ellipsis
+                overflow = if (expanded) TextOverflow.Visible else TextOverflow.Ellipsis,
+                onClick = {
+                    MarkdownText.links(event.text).firstOrNull()?.let { uriHandler.openUri(it) }
+                }
             )
         }
         // аннотация (например, категория SMS); для алертов prompt-продолжение не показываем
@@ -6822,7 +6859,7 @@ private fun InputBar(
                         R.drawable.ic_input_voice,
                         "Отправить; удерживать для голосового ввода",
                         enabled = true,
-                        containerColor = DsText,
+                        containerColor = if (workMode == WorkMode.OFFLINE) Color(0xFFB66A18) else DsText,
                         onLongPressStart = onVoiceStart,
                         onLongPressFinish = onVoiceFinish,
                         onClick = { if (input.isNotBlank()) onSend() }
@@ -7720,6 +7757,12 @@ private fun openFile(ctx: android.content.Context, path: String) {
     }
 }
 
+private fun openUrl(ctx: android.content.Context, url: String) {
+    runCatching {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure { Toast.makeText(ctx, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show() }
+}
+
 /** Превью картинки с сэмплированием до разумного размера. */
 private fun decodePreview(path: String): ImageBitmap? = try {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -7729,6 +7772,16 @@ private fun decodePreview(path: String): ImageBitmap? = try {
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
     BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
 } catch (e: Exception) {
+    null
+}
+
+private fun decodeNetworkPreview(url: String): ImageBitmap? = try {
+    OkHttpClient().newCall(Request.Builder().url(url)
+        .header("User-Agent", "Walter/1.0 (Android image preview)")
+        .build()).execute().use { response ->
+        if (!response.isSuccessful) null else BitmapFactory.decodeStream(response.body?.byteStream())?.asImageBitmap()
+    }
+} catch (_: Exception) {
     null
 }
 
@@ -7742,7 +7795,7 @@ private fun decodePreview(path: String): ImageBitmap? = try {
 private fun FileCardView(ref: FileRef, cardActions: CardActions) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(ref.url != null) }
     var textSnippet by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
     var downloading by remember { mutableStateOf(false) }
@@ -7822,6 +7875,7 @@ private fun FileCardView(ref: FileRef, cardActions: CardActions) {
                 Text(ref.name, fontSize = 13.sp, color = DsText, fontFamily = Mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     when {
+                        ref.url != null -> "Wikimedia Commons"
                         ref.kind == "dir" && isDisk -> "папка на Диске"
                         ref.kind == "dir" -> "папка"
                         isDisk -> FileStore.fmtSize(ref.size) + " · Диск"
@@ -7914,8 +7968,11 @@ private fun FileCardView(ref: FileRef, cardActions: CardActions) {
                 "image" -> {
                     if (preview == null) {
                         LaunchedEffect(ref.path, ref.diskPath) {
-                            preview = if (isDisk) cardActions.diskPreview(ref)
-                            else withContext(Dispatchers.IO) { decodePreview(ref.path) }
+                            preview = when {
+                                ref.url != null -> withContext(Dispatchers.IO) { decodeNetworkPreview(ref.path) }
+                                isDisk -> cardActions.diskPreview(ref)
+                                else -> withContext(Dispatchers.IO) { decodePreview(ref.path) }
+                            }
                         }
                     }
                     preview?.let { bmp ->
@@ -7960,7 +8017,8 @@ private fun FileCardView(ref: FileRef, cardActions: CardActions) {
                     .clip(RoundedCornerShape(8.dp))
                     .background(DsBlue)
                     .clickable {
-                        if (isDisk) {
+                        if (ref.url != null) openUrl(ctx, ref.url)
+                        else if (isDisk) {
                             if (!downloading) {
                                 downloading = true
                                 scope.launch {
@@ -7974,7 +8032,7 @@ private fun FileCardView(ref: FileRef, cardActions: CardActions) {
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
-                    if (isDisk) "Скачать на устройство" else "Открыть в приложении",
+                    if (ref.url != null) "Открыть источник" else if (isDisk) "Скачать на устройство" else "Открыть в приложении",
                     color = Color.White, fontSize = 12.sp, fontFamily = Mono
                 )
             }

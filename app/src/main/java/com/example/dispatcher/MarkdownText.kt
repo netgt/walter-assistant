@@ -8,6 +8,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
 
 /**
@@ -30,6 +32,11 @@ object MarkdownText {
     private val HEADING = Regex("""^#{1,4}\s+(.+)$""")
     private val BOLD_LINE = Regex("""^\*\*(.+)\*\*$""")
     private val CURRENCY = Regex("""(\d[\d\s., ]*\d)\s?[₽$€]""")
+    private val URL = Regex("""https?://[^\s<>\]]+""", RegexOption.IGNORE_CASE)
+
+    fun links(text: String): List<String> = URL.findAll(text).map {
+        it.value.trimEnd('.', ',', ';', ')', ']', '}', '"', '\'')
+    }.filter { it.isNotBlank() }.toList()
 
     // эмодзи и разноцветные иконки — вне стиля Walter: вырезаем из отображаемого текста
     private fun isEmojiCp(cp: Int): Boolean =
@@ -187,6 +194,15 @@ object MarkdownText {
                     fontStyle = if (c.italic) FontStyle.Italic else FontStyle.Normal
                 )
                 withStyle(style) { append(c.text) }
+            }
+        }
+        val rendered = toString()
+        URL.findAll(rendered).forEach { match ->
+            val url = match.value.trimEnd('.', ',', ';', ')', ']', '}', '"', '\'')
+            val end = match.range.first + url.length
+            if (url.isNotBlank() && end > match.range.first) {
+                addStringAnnotation("URL", url, match.range.first, end)
+                addStyle(SpanStyle(color = Color(0xFF3B5F9E), textDecoration = TextDecoration.Underline), match.range.first, end)
             }
         }
     }

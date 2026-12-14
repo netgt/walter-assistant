@@ -88,6 +88,10 @@ object OfflineIntentClassifier {
 
     fun classify(raw: String): OfflineClassification {
         val summary = summaryRx.containsMatchIn(raw)
+        val normalized = raw.lowercase().replace('ё', 'е').trim().trim('.', '!', '?')
+        examples.firstOrNull { it.text.equals(normalized, ignoreCase = true) }?.let {
+            return OfflineClassification(it.intent, 1.0, summary)
+        }
         if (raw.contains("Выбранное событие:", ignoreCase = true)) {
             return OfflineClassification(OfflineIntent.SELECTED_EVENT, 1.0, summary)
         }
