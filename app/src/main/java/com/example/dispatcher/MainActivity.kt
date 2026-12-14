@@ -591,6 +591,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 var biometricGateOn by remember { mutableStateOf(BiometricGate.isEnabled(prefs)) }
                 var workMode by remember { mutableStateOf(WorkModeStore.get(prefs)) }
                 var modeInfoVisible by remember { mutableStateOf(false) }
+                LaunchedEffect(workMode) {
+                    if (workMode == WorkMode.OFFLINE) LocalModelLifecycle.startOffline(ctx)
+                    else LocalModelLifecycle.unload()
+                }
                 LaunchedEffect(modeInfoVisible, workMode) {
                     if (modeInfoVisible) {
                         delay(2_000)
@@ -7109,7 +7113,17 @@ private fun OfflineModelBlock() {
     Text(status, fontSize = 12.sp, color = DsText)
     Spacer(Modifier.height(4.dp))
     key(statusTick) {
-        Text(LocalModelLifecycle.processStatus(ctx), fontSize = 11.sp, color = DsHint)
+        val running = LocalModelLifecycle.isRunning()
+        Text(
+            if (running) "llama.cpp: запущено" else "llama.cpp: остановлено",
+            fontSize = 11.sp,
+            color = if (running) Color(0xFF2F7A4D) else Color(0xFFC0392B)
+        )
+        Text(
+            if (running) "модель: загружено" else "модель: выгружено",
+            fontSize = 11.sp,
+            color = if (running) Color(0xFF2F7A4D) else Color(0xFFC0392B)
+        )
     }
     Spacer(Modifier.height(8.dp))
     Button(onClick = {
