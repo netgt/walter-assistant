@@ -27,6 +27,7 @@ object Prefs {
     const val KEY_WATCH_PUSH = "watch_push"
     const val KEY_PROMPT_SHOWN = "access_prompt_shown"
     const val KEY_SEARCH_PROVIDER = "search_provider" // ddg | yandex
+    const val KEY_IMAGE_SEARCH_PROVIDER = "image_search_provider" // wiki | yandex
     const val KEY_YANDEX_KEY = "yandex_search_key"
     const val KEY_YANDEX_URL = "yandex_search_url"
     const val KEY_YANDEX_FOLDER = "yandex_cloud_folder"

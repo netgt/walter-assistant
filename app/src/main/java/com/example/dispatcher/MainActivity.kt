@@ -651,6 +651,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 // Выключенные оповещения хранятся как набор id; по умолчанию все включены.
                 var watchDisabledIds by remember { mutableStateOf(WatchEngine.disabledFromJson(prefs.getString(WatchEngine.KEY_DISABLED, null))) }
                 var searchProvider by remember { mutableStateOf(prefs.getString(Prefs.KEY_SEARCH_PROVIDER, "yandex") ?: "yandex") }
+                var imageSearchProvider by remember { mutableStateOf(prefs.getString(Prefs.KEY_IMAGE_SEARCH_PROVIDER, "wiki") ?: "wiki") }
                 var yandexKey by remember { mutableStateOf(SecurePrefs.read(ctx, prefs, Prefs.KEY_YANDEX_KEY, "")) }
                 var yandexUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_YANDEX_URL, YANDEX_SEARCH_URL) ?: YANDEX_SEARCH_URL) }
                 var deepseekSearchUrl by remember { mutableStateOf(prefs.getString(Prefs.KEY_DEEPSEEK_SEARCH_URL, "") ?: "") }
@@ -1019,6 +1020,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 fun saveToolSetting(key: String, value: String) {
                     val v = value.trim()
                     when (key) {
+                        "image_search.provider" -> if (v in setOf("wiki", "yandex")) {
+                            imageSearchProvider = v
+                            prefs.edit().putString(Prefs.KEY_IMAGE_SEARCH_PROVIDER, v).apply()
+                        }
                         "search.provider" -> if (v in setOf("yandex", "basic", "advanced")) {
                             searchProvider = v
                             prefs.edit().putString(Prefs.KEY_SEARCH_PROVIDER, v).apply()
@@ -5392,8 +5397,9 @@ $mem
     private suspend fun imageSearchData(q: String, onFiles: (List<FileRef>) -> Unit): String {
         if (q.isBlank()) return "Укажи, какие картинки найти."
         return runCatching {
-            var images = ImageSearch.search(client, q)
-            if (images.isEmpty()) images = ImageSearch.searchYandex(client, q)
+            val provider = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+                .getString(Prefs.KEY_IMAGE_SEARCH_PROVIDER, "auto")
+            var images = if (provider == "yandex") ImageSearch.searchYandex(client, q) else ImageSearch.search(client, q)
             if (images.isEmpty() && q.contains("кот", ignoreCase = true)) {
                 val fallback = if (q.contains("черн", ignoreCase = true)) "black cat" else "cat"
                 images = ImageSearch.search(client, fallback)
@@ -6205,12 +6211,15 @@ private fun ToolSettingsBlock(cardActions: CardActions) {
     val ctx = LocalContext.current
     val selectedPrefs = ctx.getSharedPreferences(Prefs.NAME, android.content.Context.MODE_PRIVATE)
     var selectedProvider by remember { mutableStateOf(selectedPrefs.getString(Prefs.KEY_SEARCH_PROVIDER, "yandex") ?: "yandex") }
+    var imageSearchProvider by remember { mutableStateOf(selectedPrefs.getString(Prefs.KEY_IMAGE_SEARCH_PROVIDER, "wiki") ?: "wiki") }
     val byName = cardActions.toolsData().associateBy { it.name }
     // Только инструменты с реальными параметрами; у каждой группы — пояснение, какие данные нужны.
     data class Group(val title: String, val tools: String, val hint: String, val representative: String)
     val groups = listOf(
         Group("Веб-поиск", "web_search · route_info",
             "Yandex Cloud Search API v2, DeepSeek Basic и DeepSeek Advanced; вызываются все настроенные провайдеры. Маршруты (route_info) — платный сервис Яндекса.", "web_search"),
+        Group("Поиск картинок", "image_search",
+            "Wikimedia Commons и Yandex Images. Провайдер выбирается отдельно от веб-поиска.", "image_search"),
         Group("Геокодер и расстояние", "geocode · reverse_geocode · distance",
             "Ключ и URL Яндекс Геокодера: адрес → координаты и обратно, расстояние по прямой.", "geocode"),
         Group("Почта (IMAP + SMTP)", "read_mail · mail_download · mail_send",
@@ -6285,6 +6294,28 @@ private fun ToolSettingsBlock(cardActions: CardActions) {
                                     selectedProvider = id
                                     cardActions.saveToolSetting("search.provider", id)
                                     providerMenu = false
+                                })
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    if (g.representative == "image_search") {
+                        var imageProviderMenu by remember { mutableStateOf(false) }
+                        val imageProviderLabel = if (imageSearchProvider == "yandex") "Yandex Images" else "Wikimedia Commons"
+                        OutlinedTextField(
+                            value = imageProviderLabel,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Провайдер картинок") },
+                            modifier = Modifier.fillMaxWidth().clickable { imageProviderMenu = true },
+                            trailingIcon = { Text("▾", modifier = Modifier.clickable { imageProviderMenu = true }.padding(8.dp)) }
+                        )
+                        DropdownMenu(expanded = imageProviderMenu, onDismissRequest = { imageProviderMenu = false }) {
+                            listOf("wiki" to "Wikimedia Commons", "yandex" to "Yandex Images").forEach { (id, label) ->
+                                DropdownMenuItem(text = { Text(label) }, onClick = {
+                                    imageSearchProvider = id
+                                    cardActions.saveToolSetting("image_search.provider", id)
+                                    imageProviderMenu = false
                                 })
                             }
                         }
