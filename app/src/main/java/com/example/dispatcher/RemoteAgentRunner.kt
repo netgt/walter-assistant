@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit
 object RemoteAgentRunner {
     suspend fun execute(context: Context, query: String): String {
         val prefs = context.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+        if (WorkModeStore.get(prefs) == WorkMode.OFFLINE) return "needs_user_action: офлайн-режим"
         val key = SecurePrefs.read(context, prefs, Prefs.KEY_API, "").trim()
         require(key.isNotBlank()) { "Не задан API key модели" }
         val baseUrl = prefs.getString(Prefs.KEY_BASE_URL, "https://api.deepseek.com/chat/completions")

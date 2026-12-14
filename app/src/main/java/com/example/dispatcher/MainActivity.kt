@@ -585,6 +585,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 }
                 var showSettings by remember { mutableStateOf(storedKey.isBlank()) }
                 var biometricGateOn by remember { mutableStateOf(BiometricGate.isEnabled(prefs)) }
+                var workMode by remember { mutableStateOf(WorkModeStore.get(prefs)) }
+                var modeInfoVisible by remember { mutableStateOf(false) }
+                LaunchedEffect(modeInfoVisible, workMode) {
+                    if (modeInfoVisible) {
+                        delay(2_000)
+                        modeInfoVisible = false
+                    }
+                }
                 var biometricPromptActive by remember { mutableStateOf(false) }
                 var smsGranted by remember { mutableStateOf(false) }
                 var readSmsGranted by remember { mutableStateOf(false) }
@@ -1858,6 +1866,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     DebugLog.log("plan-capture", "enter: $q0")
                     val q = q0.trim()
                     if (q.isEmpty()) return
+                    val modeAtStart = workMode
 
                     // При включённой биометрии даже ручной ввод ведёт в тот же guarded prompt.
                     val confirmMsg = messages.lastOrNull { (it.askConfirm != null || it.planInput) && it.resumeMsgs != null }
@@ -1911,6 +1920,21 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 val body = if (replySoFar.isBlank()) lastStatus else replySoFar
                                 messages[curIdx] = messages[curIdx].copy(text = body, status = replySoFar.isBlank())
                                 streamTick++
+                            }
+                            if (modeAtStart == WorkMode.OFFLINE) {
+                                val offline = offlineDispatch(q)
+                                messages[curIdx] = Msg(
+                                    false, offline.reply,
+                                    files = offline.files,
+                                    events = offline.events,
+                                    toolsChain = offline.tools.toList()
+                                )
+                                upsertTask(runUid, runLabel, idx, 1, 1, done = true, running = false, prompt = q)
+                                activeTasks = activeTasks.filter { it.id != idx }
+                                persist()
+                                streamTick++
+                                scrollSignal++
+                                return@launch
                             }
                             val reply = router(
                                 q, key, hist, mem, "",
@@ -2998,7 +3022,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         clearEnabled = activeLabel != null,
                         onClearActive = { activeKey = null },
                         selectedEvent = selectedEvent,
-                        onClearSelectedEvent = { selectedEvent = null }
+                        onClearSelectedEvent = { selectedEvent = null },
+                        workMode = workMode,
+                        modeInfoVisible = modeInfoVisible,
+                        onToggleWorkMode = {
+                            DebugLog.log("work-mode", "toggle from $workMode")
+                            workMode = WorkModeStore.set(prefs, if (workMode == WorkMode.ONLINE) WorkMode.OFFLINE else WorkMode.ONLINE)
+                            modeInfoVisible = true
+                        }
                     )
                 }
                 }
@@ -5505,6 +5536,34 @@ $mem
 
 
 
+    private data class OfflineExecution(
+        val reply: String,
+        val events: List<EventInfo> = emptyList(),
+        val files: List<FileRef> = emptyList(),
+        val tools: Set<String> = emptySet()
+    )
+
+    private suspend fun offlineDispatch(raw: String): OfflineExecution {
+        val plan = OfflineActionRegistry.plan(raw)
+        DebugLog.log("offline", "intent=${plan.intent} action=${plan.action}")
+        if (plan.action == null) return OfflineExecution(plan.reason ?: "Офлайн: запрос не поддерживается.")
+        if (plan.action == "selected_event") {
+            val context = raw.substringAfter("Выбранное событие:").trim()
+            return OfflineExecution("Выбранное событие (офлайн):\n$context")
+        }
+        if (plan.action == "offline_mail_cache") return OfflineExecution(OfflineMailCache.read(this))
+        if (plan.action == "open_app") return OfflineExecution(openApp(plan.query), tools = setOf("open_app"))
+        val events = mutableListOf<EventInfo>()
+        val files = mutableListOf<FileRef>()
+        val result = execData(
+            IntendedAction(plan.action, null, null, null, null, null, plan.query, plan.path),
+            onFiles = { files += it },
+            onEvents = { events += it }
+        )
+        val reply = if (plan.summary && events.isNotEmpty()) OfflineSummary.events(events) else result
+        return OfflineExecution(reply, events, files, setOf(plan.action))
+    }
+
     private suspend fun execData(
         a: IntendedAction,
         onStatus: (String) -> Unit = {},
@@ -6600,6 +6659,32 @@ private fun ToolsChip(tools: List<String>) {
 }
 
 @Composable
+private fun WorkModeInfoCard(mode: WorkMode) {
+    val offline = mode == WorkMode.OFFLINE
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (offline) Color(0xFFFFF0DF) else DsAccent)
+            .border(1.dp, if (offline) Color(0xFFE8C89F) else DsBorder, RoundedCornerShape(16.dp))
+            .padding(12.dp)
+    ) {
+        Text(
+            if (offline) "▣ Офлайн на устройстве" else "☁ Онлайн — полный Walter",
+            fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            color = if (offline) Color(0xFFA45E13) else DsBlue, fontFamily = Mono
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            if (offline) "✓ Приложения, файлы, пуши, SMS, память\n× Сложный анализ и внешние действия"
+            else "✓ Документы, анализ, цепочки действий\n✓ Почта, Telegram и Remote Tasks",
+            fontSize = 11.sp, color = DsText, fontFamily = Mono, lineHeight = 16.sp
+        )
+    }
+}
+
+@Composable
 private fun InputBar(
     liftWithChat: Boolean,
     input: String,
@@ -6621,13 +6706,17 @@ private fun InputBar(
     clearEnabled: Boolean,
     onClearActive: () -> Unit,
     selectedEvent: EventInfo? = null,
-    onClearSelectedEvent: () -> Unit = {}
+    onClearSelectedEvent: () -> Unit = {},
+    workMode: WorkMode,
+    modeInfoVisible: Boolean,
+    onToggleWorkMode: () -> Unit
 ) {
     Column(
         Modifier
             .fillMaxWidth()
             .then(if (liftWithChat) Modifier else Modifier.imePadding())
     ) {
+        if (modeInfoVisible) WorkModeInfoCard(workMode)
         if (activeLabel != null) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
@@ -6745,10 +6834,11 @@ private fun InputBar(
                         R.drawable.ic_add,
                         if (menuOpen) "Закрыть меню" else "Меню",
                         modifier = Modifier.rotate(if (menuOpen) 45f else 0f),
+                        onLongPressStart = onToggleWorkMode,
                         onClick = onToggleMenu
                     )
                 } else {
-                    RoundIconButton(R.drawable.ic_settings, "Настройки", onClick = onOpenSettings)
+                    RoundIconButton(R.drawable.ic_settings, "Настройки", onLongPressStart = onToggleWorkMode, onClick = onOpenSettings)
                 }
             }
         }

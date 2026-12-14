@@ -18,6 +18,7 @@ object MailReader {
                 val res = runCatching { MailStore.fetch(acc.host, acc.port, acc.user, acc.pass, acc.ssl, per, acc.id) }
                 res.fold(
                     onSuccess = { items ->
+                        OfflineMailCache.save(ctx, items)
                         cardEvents += items.map { m ->
                             // source — отправитель, а не приложение. Пакет определяется аккаунтом.
                             val pkg = when {

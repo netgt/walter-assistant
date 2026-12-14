@@ -16,10 +16,16 @@ class RemoteMailWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result = try {
+        val prefs = applicationContext.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+        if (WorkModeStore.get(prefs) == WorkMode.OFFLINE) {
+            DebugLog.log("remote-mail", "skip offline")
+            Result.success()
+        } else {
         DebugLog.log("remote-mail", "worker start")
         withTimeout(8 * 60_000L) { RemoteMailRepository.sync(applicationContext) }
         DebugLog.log("remote-mail", "worker finish")
         Result.success()
+        }
     } catch (e: Exception) {
         DebugLog.log("remote-mail", "worker ${e.javaClass.simpleName}")
         Result.success()

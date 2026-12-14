@@ -41,6 +41,10 @@ object BackgroundToolRunner {
         http: OkHttpClient,
         taskPrompt: String? = null
     ): RunResult {
+        val modePrefs = ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+        if (WorkModeStore.get(modePrefs) == WorkMode.OFFLINE) {
+            return RunResult(valid = true, fire = false, text = null)
+        }
         val model = ModelSettings.selected(ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE))
         val reasoningEffort = ModelSettings.selectedEffort(ctx.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE))
         val artifacts = mutableListOf<String>()
