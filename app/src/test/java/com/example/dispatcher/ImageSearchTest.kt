@@ -22,4 +22,20 @@ class ImageSearchTest {
         assertEquals("https://avatars.mds.yandex.net/cat.jpg", images[0].path)
         assertEquals("https://example.com/cat.jpg", images[0].url)
     }
+
+    @Test
+    fun parsesAdvancedXmlImageCards() {
+        val xml = """<yandexsearch><results><grouping><group><doc><url>https://example.com/cat</url><domain>example.com</domain><image-properties><thumbnail-link>http://img.example/cat.jpg</thumbnail-link><html-link>https://example.com/page</html-link><image-link>https://img.example/full.jpg</image-link></image-properties></doc></group></grouping></results></yandexsearch>"""
+        val images = ImageSearch.parseAdvancedXml(xml, 4)
+        assertEquals(1, images.size)
+        assertEquals("https://img.example/cat.jpg", images[0].path)
+        assertEquals("https://example.com/page", images[0].url)
+    }
+
+    @Test
+    fun parsesRequestedImageCount() {
+        assertEquals(3, ImageSearch.requestedLimit("найди 3 картинки котов"))
+        assertEquals(3, ImageSearch.requestedLimit("show three cats"))
+        assertEquals(8, ImageSearch.requestedLimit("покажи картинки"))
+    }
 }

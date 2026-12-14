@@ -1020,9 +1020,15 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 fun saveToolSetting(key: String, value: String) {
                     val v = value.trim()
                     when (key) {
-                        "image_search.provider" -> if (v in setOf("wiki", "yandex")) {
+                        "image_search.provider" -> if (v in setOf("wiki", "yandex", "advanced")) {
                             imageSearchProvider = v
                             prefs.edit().putString(Prefs.KEY_IMAGE_SEARCH_PROVIDER, v).apply()
+                        }
+                        "image_search.advanced.url" -> {
+                            prefs.edit().putString(Prefs.KEY_YANDEX_IMAGE_URL, v).apply()
+                        }
+                        "image_search.advanced.key" -> {
+                            prefs.edit().putString(Prefs.KEY_YANDEX_IMAGE_KEY, SecurePrefs.encrypt(ctx, v)).apply()
                         }
                         "search.provider" -> if (v in setOf("yandex", "basic", "advanced")) {
                             searchProvider = v
@@ -3960,7 +3966,7 @@ $mem
 
     /** Инструменты, чьи списки показываются карточками событий (SMS/пуши/почта/календарь). */
     private val EVENT_LIST_ACTIONS = setOf("read_sms", "read_pushes", "read_mail", "read_calendar", "tg_history")
-    private val FILE_RESULT_ACTIONS = setOf("write_file", "create_file", "disk_download", "mail_download", "tg_download")
+    private val FILE_RESULT_ACTIONS = setOf("write_file", "create_file", "disk_download", "mail_download", "tg_download", "image_search")
 
     /** Сообщение модели после исполнения инструмента. */
     private fun dataPrompt(action: String, data: String, showCards: Boolean): String {
@@ -5398,8 +5404,22 @@ $mem
         if (q.isBlank()) return "Укажи, какие картинки найти."
         return runCatching {
             val provider = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-                .getString(Prefs.KEY_IMAGE_SEARCH_PROVIDER, "auto")
-            var images = if (provider == "yandex") ImageSearch.searchYandex(client, q) else ImageSearch.search(client, q)
+                .getString(Prefs.KEY_IMAGE_SEARCH_PROVIDER, "wiki") ?: "wiki"
+            val requestedLimit = ImageSearch.requestedLimit(q)
+            val limit = requestedLimit
+            val normalizedQuery = if (provider != "wiki") q.replace(Regex("(?i)wikimedia( commons)?"), "").trim() else q
+            DebugLog.log("image-provider", "$provider limit=$limit")
+            var images = when (provider) {
+                "advanced" -> {
+                    val prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+                    val key = SecurePrefs.read(this, prefs, Prefs.KEY_YANDEX_IMAGE_KEY, "")
+                        .ifBlank { SecurePrefs.read(this, prefs, Prefs.KEY_YANDEX_KEY, "") }
+                    val url = prefs.getString(Prefs.KEY_YANDEX_IMAGE_URL, "") ?: ""
+                    ImageSearch.searchYandexAdvanced(client, normalizedQuery, key, url, limit)
+                }
+                "yandex" -> ImageSearch.searchYandex(client, normalizedQuery, limit)
+                else -> ImageSearch.search(client, normalizedQuery, limit)
+            }
             if (images.isEmpty() && q.contains("кот", ignoreCase = true)) {
                 val fallback = if (q.contains("черн", ignoreCase = true)) "black cat" else "cat"
                 images = ImageSearch.search(client, fallback)
@@ -6301,7 +6321,11 @@ private fun ToolSettingsBlock(cardActions: CardActions) {
                     }
                     if (g.representative == "image_search") {
                         var imageProviderMenu by remember { mutableStateOf(false) }
-                        val imageProviderLabel = if (imageSearchProvider == "yandex") "Yandex Images" else "Wikimedia Commons"
+                        val imageProviderLabel = when (imageSearchProvider) {
+                            "advanced" -> "Yandex Advanced"
+                            "yandex" -> "Yandex Images"
+                            else -> "Wikimedia Commons"
+                        }
                         OutlinedTextField(
                             value = imageProviderLabel,
                             onValueChange = {},
@@ -6311,13 +6335,40 @@ private fun ToolSettingsBlock(cardActions: CardActions) {
                             trailingIcon = { Text("▾", modifier = Modifier.clickable { imageProviderMenu = true }.padding(8.dp)) }
                         )
                         DropdownMenu(expanded = imageProviderMenu, onDismissRequest = { imageProviderMenu = false }) {
-                            listOf("wiki" to "Wikimedia Commons", "yandex" to "Yandex Images").forEach { (id, label) ->
+                            listOf("wiki" to "Wikimedia Commons", "yandex" to "Yandex Images", "advanced" to "Yandex Advanced").forEach { (id, label) ->
                                 DropdownMenuItem(text = { Text(label) }, onClick = {
                                     imageSearchProvider = id
                                     cardActions.saveToolSetting("image_search.provider", id)
                                     imageProviderMenu = false
                                 })
                             }
+                        }
+                        if (imageSearchProvider == "advanced") {
+                            var imageApiUrl by remember { mutableStateOf(selectedPrefs.getString(Prefs.KEY_YANDEX_IMAGE_URL, "https://searchapi.api.cloud.yandex.net/v2/image/search") ?: "") }
+                            var imageApiKey by remember { mutableStateOf(SecurePrefs.read(ctx, selectedPrefs, Prefs.KEY_YANDEX_IMAGE_KEY, "")) }
+                            OutlinedTextField(
+                                value = imageApiUrl,
+                                onValueChange = {
+                                    imageApiUrl = it
+                                    cardActions.saveToolSetting("image_search.advanced.url", it)
+                                },
+                                label = { Text("Yandex Advanced API URL") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = imageApiKey,
+                                onValueChange = {
+                                    imageApiKey = it
+                                    cardActions.saveToolSetting("image_search.advanced.key", it)
+                                },
+                                label = { Text("Yandex Advanced API key (по умолчанию — ключ поиска)") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation()
+                            )
+                            Spacer(Modifier.height(6.dp))
                         }
                         Spacer(Modifier.height(8.dp))
                     }
