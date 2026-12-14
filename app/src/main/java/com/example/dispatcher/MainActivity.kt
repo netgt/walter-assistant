@@ -5570,7 +5570,9 @@ $mem
     private suspend fun offlineAnalyze(instruction: String, data: String): String {
         val generated = LocalModelLifecycle.generate(this, instruction, data)
         return if (generated.isNotBlank()) generated
-        else "Данные получены. Для краткого анализа установи Qwen3 в настройках Offline.\n\n$data"
+        else if (LocalModelLifecycle.isInstalled(this)) {
+            "Локальная модель не ответила${LocalModelLifecycle.lastError?.let { ": $it" }.orEmpty()}.\n\n$data"
+        } else "Данные получены. Для краткого анализа установи Qwen3 в настройках Offline.\n\n$data"
     }
 
     private suspend fun offlineDispatch(raw: String): OfflineExecution {
@@ -6871,7 +6873,7 @@ private fun InputBar(
                 )
                 Spacer(Modifier.width(6.dp))
                 if (running) {
-                    RoundIconButton(R.drawable.ic_stop, "Остановить", containerColor = DsText, onClick = onStop)
+                    RoundIconButton(R.drawable.ic_stop, "Остановить", containerColor = if (workMode == WorkMode.OFFLINE) Color(0xFFB66A18) else DsText, onClick = onStop)
                 } else if (voiceActive) {
                     RoundIconButton(R.drawable.ic_stop, "Завершить запись", containerColor = DsText, onClick = onVoiceFinish)
                 } else {

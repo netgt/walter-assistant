@@ -10,6 +10,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 /** One-shot локальная Qwen: загрузка по требованию, один inference, затем выгрузка. */
 object LocalModelLifecycle {
@@ -20,6 +21,8 @@ object LocalModelLifecycle {
     private val inferenceMutex = Mutex()
     var loadedModel: String? = null
         private set
+    var lastError: String? = null
+        private set
 
     private fun modelFile(ctx: Context) = File(ctx.filesDir, "models/Qwen3-0.6B-Q4_K_M.gguf")
     private fun hashFile(ctx: Context) = File(ctx.filesDir, "models/qwen3.sha256")
@@ -29,7 +32,7 @@ object LocalModelLifecycle {
     fun status(ctx: Context): String = if (isInstalled(ctx)) "$MODEL_NAME установлена" else "Qwen3 0.6B не скачана"
 
     suspend fun ensureInstalled(ctx: Context): String = withContext(Dispatchers.IO) {
-        if (isInstalled(ctx)) return@withContext status(ctx)
+        if (isInstalled(ctx)) return@withContext "Проверено: ${status(ctx)}"
         val model = modelFile(ctx)
         model.parentFile?.mkdirs()
         val tmp = File(model.parentFile, "qwen3.download")
@@ -55,26 +58,45 @@ object LocalModelLifecycle {
     suspend fun generate(ctx: Context, instruction: String, data: String): String {
         if (!isInstalled(ctx)) return ""
         return inferenceMutex.withLock {
-            withTimeoutOrNull(60_000) {
+            withTimeoutOrNull(95_000) {
                 withContext(Dispatchers.IO) {
                     val model = modelFile(ctx)
-                    val prompt = "<|im_start|>system\nТы Walter в offline-режиме. Отвечай кратко на русском только по данным, без выдумок и без инструментов.<|im_end|>\n" +
-                        "<|im_start|>user\n$instruction\n\nДАННЫЕ:\n${data.take(12_000)}<|im_end|>\n<|im_start|>assistant\n"
+                    val prompt = "<|im_start|>system\nТы Walter в offline-режиме. Отвечай кратко на русском только по данным, без выдумок, без инструментов и без reasoning. /no_think<|im_end|>\n" +
+                        "<|im_start|>user\n$instruction\n\nДАННЫЕ:\n${data.take(2_500)}<|im_end|>\n<|im_start|>assistant\n"
                     val executable = File(ctx.applicationInfo.nativeLibraryDir, "libwalter_llama_completion.so")
                     val pb = ProcessBuilder(
                         executable.absolutePath, "-m", model.absolutePath, "-p", prompt,
-                        "-n", "128", "-t", "4", "-c", "2048", "--temp", "0",
-                        "--reasoning", "off", "--no-warmup"
+                        "-n", "512", "-t", "4", "-c", "2048", "--temp", "0",
+                        "--reasoning", "off", "--reasoning-budget", "0", "--no-warmup", "-no-cnv"
                     ).directory(executable.parentFile).redirectErrorStream(true)
                     pb.environment()["LD_LIBRARY_PATH"] = executable.parentFile.absolutePath
-                    val p = runCatching { pb.start() }.getOrElse { return@withContext "" }
+                    val p = runCatching { pb.start() }.getOrElse {
+                        lastError = it.message ?: it.javaClass.simpleName
+                        return@withContext ""
+                    }
+                    lastError = null
                     process = p
                     loadedModel = MODEL_NAME
+                    val finished = p.waitFor(90, TimeUnit.SECONDS)
+                    if (!finished) {
+                        lastError = "Таймаут inference"
+                        unload()
+                        return@withContext ""
+                    }
+                    val code = p.exitValue()
                     val output = runCatching { p.inputStream.bufferedReader().readText() }.getOrDefault("")
-                    val code = runCatching { p.waitFor() }.getOrDefault(-1)
                     unload()
-                    if (code != 0) return@withContext ""
-                    output.removePrefix(prompt).substringBefore("<|im_end|>").trim()
+                    if (code != 0) {
+                        lastError = output.lineSequence().filter {
+                            it.contains("error", true) || it.contains("failed", true) || it.contains("too long", true)
+                        }.joinToString(" ").take(240).ifBlank { "exit=$code" }
+                        return@withContext ""
+                    }
+                    output.lines().filterNot { line ->
+                        line.trim().matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+ [IWE] .*"))
+                    }.joinToString("\n").substringAfterLast("assistant\n").substringAfterLast("</think>").substringBefore("<|im_end|>")
+                        .replace(Regex("<think>.*?</think>", RegexOption.DOT_MATCHES_ALL), "")
+                        .replace(Regex("\\[end of text\\]|<\\|endoftext\\|>|</s>"), "").trim()
                 }
             } ?: run {
                 unload()
