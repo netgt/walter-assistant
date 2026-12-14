@@ -6,6 +6,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.net.URLDecoder
 
 /** Поиск изображений через Wikimedia Commons API, без API key. */
 object ImageSearch {
@@ -41,5 +42,30 @@ object ImageSearch {
             out.filter { it.name.contains("black", ignoreCase = true) }.ifEmpty { out }
         } else out
         return filtered.take(limit)
+    }
+
+    suspend fun searchYandex(client: OkHttpClient, query: String, limit: Int = 8): List<FileRef> = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext emptyList()
+        val url = "https://yandex.ru/images/search?text=${URLEncoder.encode(query, "UTF-8")}"
+        val raw = client.newCall(Request.Builder().url(url)
+            .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36")
+            .build()).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) error("Yandex Images HTTP ${response.code}")
+            text
+        }
+        return@withContext parseYandex(raw, limit)
+    }
+
+    internal fun parseYandex(raw: String, limit: Int): List<FileRef> {
+        val html = raw.replace("&quot;", "\"").replace("&amp;", "&")
+        val thumbs = Regex("\\\"thumb\\\":\\{\\\"url\\\":\\\"([^\\\"]+)").findAll(html).map { it.groupValues[1] }.toList()
+        val originals = Regex("\\\"img_href\\\":\\\"([^\\\"]+)").findAll(html).map { it.groupValues[1] }.toList()
+        return thumbs.mapIndexedNotNull { i, thumb ->
+            val page = originals.getOrNull(i) ?: thumb
+            val httpsThumb = if (thumb.startsWith("//")) "https:$thumb" else thumb
+            if (!httpsThumb.startsWith("https://")) return@mapIndexedNotNull null
+            FileRef("image ${i + 1}", httpsThumb, "image", 0L, url = page)
+        }.take(limit)
     }
 }

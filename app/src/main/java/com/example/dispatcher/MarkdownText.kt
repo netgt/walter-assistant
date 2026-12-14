@@ -173,7 +173,8 @@ object MarkdownText {
         headingSize: Int = 15,
         boldLineSize: Int = 14,
         family: FontFamily = FontFamily.Monospace
-    ): AnnotatedString = buildAnnotatedString {
+    ): AnnotatedString {
+        val result = buildAnnotatedString {
         parse(text).forEachIndexed { li, chunks ->
             if (li > 0) append("\n")
             chunks.forEach { c ->
@@ -196,13 +197,16 @@ object MarkdownText {
                 withStyle(style) { append(c.text) }
             }
         }
-        val rendered = toString()
-        URL.findAll(rendered).forEach { match ->
-            val url = match.value.trimEnd('.', ',', ';', ')', ']', '}', '"', '\'')
-            val end = match.range.first + url.length
-            if (url.isNotBlank() && end > match.range.first) {
-                addStringAnnotation("URL", url, match.range.first, end)
-                addStyle(SpanStyle(color = Color(0xFF3B5F9E), textDecoration = TextDecoration.Underline), match.range.first, end)
+        }
+        return buildAnnotatedString {
+            append(result)
+            URL.findAll(result.text).forEach { match ->
+                val url = match.value.trimEnd('.', ',', ';', ')', ']', '}', '"', '\'')
+                val end = match.range.first + url.length
+                if (url.isNotBlank() && end > match.range.first) {
+                    addStringAnnotation("URL", url, match.range.first, end)
+                    addStyle(SpanStyle(color = Color(0xFF3B5F9E), textDecoration = TextDecoration.Underline), match.range.first, end)
+                }
             }
         }
     }

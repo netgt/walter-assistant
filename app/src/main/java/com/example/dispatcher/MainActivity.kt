@@ -5393,6 +5393,7 @@ $mem
         if (q.isBlank()) return "Укажи, какие картинки найти."
         return runCatching {
             var images = ImageSearch.search(client, q)
+            if (images.isEmpty()) images = ImageSearch.searchYandex(client, q)
             if (images.isEmpty() && q.contains("кот", ignoreCase = true)) {
                 val fallback = if (q.contains("черн", ignoreCase = true)) "black cat" else "cat"
                 images = ImageSearch.search(client, fallback)
@@ -5746,7 +5747,10 @@ private fun MessageRow(
                         .background(DsUserBubble)
                         .padding(horizontal = 13.dp, vertical = 8.dp)
                 ) {
-                    Text(MarkdownText.stripEmoji(m.text), color = DsText, fontSize = 13.sp, lineHeight = 20.sp, fontFamily = Mono)
+                    Text(
+                        MarkdownText.render(m.text, DsText, 13, 15, 14, Mono),
+                        color = DsText, fontSize = 13.sp, lineHeight = 20.sp, fontFamily = Mono
+                    )
                 }
             }
         }
