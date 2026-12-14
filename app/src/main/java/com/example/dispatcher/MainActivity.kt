@@ -97,6 +97,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.setValue
@@ -1926,11 +1927,17 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             }
                             if (modeAtStart == WorkMode.OFFLINE) {
                                 val offline = offlineDispatch(q)
+                                val offlineReasoning = if (offline.tools.isNotEmpty()) {
+                                    "Offline · ${offline.tools.joinToString()}\nЛокальный шаг, без облачной модели."
+                                } else {
+                                    "Offline · локальный ответ без инструментов."
+                                }
                                 messages[curIdx] = Msg(
                                     false, offline.reply,
                                     files = offline.files,
                                     events = offline.events,
-                                    toolsChain = offline.tools.toList()
+                                    toolsChain = offline.tools.toList(),
+                                    reasoning = offlineReasoning
                                 )
                                 upsertTask(runUid, runLabel, idx, 1, 1, done = true, running = false, prompt = q)
                                 activeTasks = activeTasks.filter { it.id != idx }
@@ -2096,7 +2103,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     val text = e2eText ?: return@LaunchedEffect
                     DebugLog.log("e2e", "dispatch: $text")
                     delay(800)
-                    dispatchMessage(text)
+                    send(text)
                     e2eText = null
                 }
                 // e2e (DEBUG): симуляция сработавшего оповещения (проверка read_pushes)
@@ -6479,6 +6486,10 @@ private fun EventBlock(
                 color = if (highlighted) DsBlue else DsBorder,
                 shape = RoundedCornerShape(13.dp)
             )
+            .combinedClickable(onClick = {
+                val link = MarkdownText.links(event.text).firstOrNull()
+                if (link != null) uriHandler.openUri(link) else onHeaderClick()
+            }, onLongClick = onHeaderLongClick)
             .onGloballyPositioned { onHeight(it.size.height) }
             .padding(12.dp)
     ) {
@@ -6550,14 +6561,11 @@ private fun EventBlock(
         if (event.text.isNotBlank()) {
             Spacer(Modifier.height(2.dp))
             val rendered = MarkdownText.render(event.text, DsText, 13, 14, 13, Mono)
-            ClickableText(
+            Text(
                 text = rendered,
-                style = TextStyle(lineHeight = 20.sp),
+                lineHeight = 20.sp,
                 maxLines = if (expanded) Int.MAX_VALUE else 4,
-                overflow = if (expanded) TextOverflow.Visible else TextOverflow.Ellipsis,
-                onClick = {
-                    MarkdownText.links(event.text).firstOrNull()?.let { uriHandler.openUri(it) }
-                }
+                overflow = if (expanded) TextOverflow.Visible else TextOverflow.Ellipsis
             )
         }
         // аннотация (например, категория SMS); для алертов prompt-продолжение не показываем
@@ -7089,9 +7097,20 @@ private fun OfflineModelBlock() {
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf(LocalModelLifecycle.status(ctx)) }
     var busy by remember { mutableStateOf(false) }
-    Text("Локальная Qwen для кратких offline-ответов. Модель скачивается один раз и используется только для digest/read-content.", fontSize = 12.sp, color = DsHint)
+    var statusTick by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_000)
+            statusTick++
+        }
+    }
+    Text("Локальная модель для кратких offline-ответов. Модель скачивается один раз и используется только для digest/read-content.", fontSize = 12.sp, color = DsHint)
     Spacer(Modifier.height(8.dp))
     Text(status, fontSize = 12.sp, color = DsText)
+    Spacer(Modifier.height(4.dp))
+    key(statusTick) {
+        Text(LocalModelLifecycle.processStatus(ctx), fontSize = 11.sp, color = DsHint)
+    }
     Spacer(Modifier.height(8.dp))
     Button(onClick = {
         busy = true
@@ -7100,7 +7119,7 @@ private fun OfflineModelBlock() {
             busy = false
         }
     }, enabled = !busy) {
-        Text(if (busy) "Скачиваю…" else "Скачать / проверить Qwen3")
+        Text(if (busy) "Скачиваю…" else "Скачать / проверить модель")
     }
 }
 

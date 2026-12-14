@@ -18,6 +18,7 @@ object LocalModelLifecycle {
     private const val MODEL_URL = "https://modelscope.cn/models/unsloth/Qwen3-0.6B-GGUF/resolve/master/Qwen3-0.6B-Q4_K_M.gguf"
     private const val MODEL_SHA256 = "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"
     private var process: Process? = null
+    private var downloadInProgress = false
     private val inferenceMutex = Mutex()
     var loadedModel: String? = null
         private set
@@ -31,9 +32,18 @@ object LocalModelLifecycle {
 
     fun status(ctx: Context): String = if (isInstalled(ctx)) "$MODEL_NAME установлена" else "Qwen3 0.6B не скачана"
 
+    fun processStatus(ctx: Context): String = when {
+        downloadInProgress -> "llama: скачивание модели…"
+        process != null -> "llama: выполняется inference"
+        lastError != null -> "llama: ${lastError}"
+        isInstalled(ctx) -> "llama: модель установлена, процесс не активен"
+        else -> "llama: модель не скачана"
+    }
+
     suspend fun ensureInstalled(ctx: Context): String = withContext(Dispatchers.IO) {
         if (isInstalled(ctx)) return@withContext "Проверено: ${status(ctx)}"
         val model = modelFile(ctx)
+        downloadInProgress = true
         model.parentFile?.mkdirs()
         val tmp = File(model.parentFile, "qwen3.download")
         runCatching {
@@ -52,7 +62,7 @@ object LocalModelLifecycle {
         }.getOrElse {
             tmp.delete()
             "Модель не скачана: ${it.message ?: it.javaClass.simpleName}"
-        }
+        }.also { downloadInProgress = false }
     }
 
     suspend fun generate(ctx: Context, instruction: String, data: String): String {
