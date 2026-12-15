@@ -38,8 +38,8 @@ android {
         applicationId = "com.example.dispatcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 342
-        versionName = "1.77.7"
+        versionCode = 343
+        versionName = "1.77.8"
         multiDexEnabled = true
         buildConfigField("int", "TG_API_ID", telegramProps.getProperty("apiId", "0"))
         buildConfigField("String", "TG_API_HASH", "\"" + telegramProps.getProperty("apiHash", "").replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
