@@ -67,7 +67,7 @@ class WatchEngineTest {
         val (f3, t3) = WatchEngine.parseFire("Проверил правило.\n{\"fire\": true, \"text\": \"карта 0000: остаток 100 ₽\"}\nГотово.")
         assertTrue(f3)
         assertNotNull(t3)
-        assertTrue(t3!!.contains("1234"))
+        assertTrue(t3!!.contains("0000"))
         // нет JSON — нет срабатывания
         val (f4, t4) = WatchEngine.parseFire("не сработало")
         assertFalse(f4)
@@ -91,10 +91,10 @@ class WatchEngineTest {
         val s = alert(1, "read_sms", name = "Лимит по карте")
         val text = WatchEngine.buildUserText(
             s,
-            listOf(WatchEvent("sms", "Т-Банк", "Баланс карты *100: 100 ₽", 1000L))
+            listOf(WatchEvent("sms", "Т-Банк", "Баланс карты *0000: 100 ₽", 1000L))
         )
         assertTrue(text.contains("ПРАВИЛО СЛЕДИЛКИ «Лимит по карте»"))
-        assertTrue(text.contains("Баланс карты *100"))
+        assertTrue(text.contains("Баланс карты *0000"))
         assertTrue(text.contains("SMS от «Т-Банк»"))
         assertTrue(WatchEngine.buildUserText(s, emptyList()).contains("(данных канала пока нет)"))
     }
