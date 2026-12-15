@@ -7952,16 +7952,6 @@ private fun decodePreview(path: String): ImageBitmap? = try {
     null
 }
 
-private fun decodeNetworkPreview(url: String): ImageBitmap? = try {
-    OkHttpClient().newCall(Request.Builder().url(url)
-        .header("User-Agent", "Walter/1.0 (Android image preview)")
-        .build()).execute().use { response ->
-        if (!response.isSuccessful) null else BitmapFactory.decodeStream(response.body?.byteStream())?.asImageBitmap()
-    }
-} catch (_: Exception) {
-    null
-}
-
 /**
  * Карточка файла в чате:
  * - текст: тап раскрывает сниппет с прокруткой + кнопка «Открыть в приложении»;
@@ -7972,9 +7962,9 @@ private fun decodeNetworkPreview(url: String): ImageBitmap? = try {
 private fun FileCardView(ref: FileRef, cardActions: CardActions) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var expanded by remember { mutableStateOf(ref.url != null) }
+    var expanded by remember(ref.path) { mutableStateOf(ref.url != null) }
     var textSnippet by remember { mutableStateOf<String?>(null) }
-    var preview by remember { mutableStateOf<ImageBitmap?>(null) }
+    var preview by remember(ref.path) { mutableStateOf(ImagePreviewCache.peek(ref.path)) }
     var downloading by remember { mutableStateOf(false) }
     val isDisk = ref.diskPath != null
 
@@ -8006,6 +7996,7 @@ private fun FileCardView(ref: FileRef, cardActions: CardActions) {
         Row(
             Modifier.fillMaxWidth().clickable {
                 when {
+                    ref.url != null -> Unit
                     // папка на Диске — раскрыть список внутри карточки
                     isDisk && ref.isDir ->
                         expanded = !expanded
@@ -8061,7 +8052,7 @@ private fun FileCardView(ref: FileRef, cardActions: CardActions) {
                     fontSize = 11.sp, color = DsHint, fontFamily = Mono
                 )
             }
-            if (canExpand || opensDirectly || ref.isDir) {
+            if ((canExpand || opensDirectly || ref.isDir) && ref.url == null) {
                 Text(
                     if (expanded) "▾" else "▸",
                     fontSize = 12.sp, color = DsHint, fontFamily = Mono,
@@ -8146,7 +8137,7 @@ private fun FileCardView(ref: FileRef, cardActions: CardActions) {
                     if (preview == null) {
                         LaunchedEffect(ref.path, ref.diskPath) {
                             preview = when {
-                                ref.url != null -> withContext(Dispatchers.IO) { decodeNetworkPreview(ref.path) }
+                                ref.url != null -> withContext(Dispatchers.IO) { ImagePreviewCache.load(ctx, ref.path) }
                                 isDisk -> cardActions.diskPreview(ref)
                                 else -> withContext(Dispatchers.IO) { decodePreview(ref.path) }
                             }
