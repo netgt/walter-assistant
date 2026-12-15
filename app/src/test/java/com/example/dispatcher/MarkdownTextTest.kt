@@ -41,8 +41,8 @@ class MarkdownTextTest {
 
     @Test
     fun currencyAutoBold() {
-        val chunks = MarkdownText.parse("Остаток 100 ₽ на карте").single()
-        assertTrue(chunks.any { it.bold && it.text.contains("100 ₽") })
+        val chunks = MarkdownText.parse("Остаток 200,00 ₽ на карте").single()
+        assertTrue(chunks.any { it.bold && it.text.contains("200,00 ₽") })
     }
 
     @Test

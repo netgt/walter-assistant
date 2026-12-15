@@ -15,11 +15,11 @@ class EventFilterModelTest {
     @Test
     fun purchaseIsShownAndCreditOfferIsHidden() {
         val purchase = LocalEventClassifier.evaluate(
-            "Покупка 100 ₽ MAGNIT", "ru.alfabank.mobile.android", "Альфа-Банк", listOf(bankRule)
+            "Покупка 100,00 ₽ MAGNIT", "ru.alfabank.mobile.android", "Альфа-Банк", listOf(bankRule)
         )
         assertFalse(purchase.hide)
         val credit = LocalEventClassifier.evaluate(
-            "Вам предварительно одобрен кредит до 100 ₽", "ru.alfabank.mobile.android", "Альфа-Банк", listOf(bankRule)
+            "Вам предварительно одобрен кредит", "ru.alfabank.mobile.android", "Альфа-Банк", listOf(bankRule)
         )
         assertTrue(credit.hide)
         assertTrue(credit.label.contains("кредит"))

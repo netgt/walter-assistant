@@ -31,9 +31,9 @@ class RouterParserTest {
 
     @Test
     fun formatsSmsEvent() {
-        val s = eventToText(EventInfo("sms", "Т-Банк", "", "Покупка 100 ₽", 0L))
+        val s = eventToText(EventInfo("sms", "Т-Банк", "", "Покупка 100,50 ₽", 0L))
         assertTrue(s.contains("SMS от «Т-Банк»"))
-        assertTrue(s.contains("Покупка 100 ₽"))
+        assertTrue(s.contains("Покупка 100,50 ₽"))
     }
 
     @Test

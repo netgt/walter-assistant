@@ -11,7 +11,7 @@ class DocumentDiffTest {
             1. Общие
             Одинаковый текст.
             2. Оплата
-            Стоимость 100 рублей.
+            Стоимость указана в договоре.
             3. Удалённый раздел
             Этого больше нет.
         """.trimIndent()
@@ -19,7 +19,7 @@ class DocumentDiffTest {
             1. Общие
             Одинаковый текст.
             2. Оплата
-            Стоимость 100 рублей.
+            Стоимость уточняется в договоре.
             4. Новый раздел
             Добавленное условие.
         """.trimIndent()
@@ -30,8 +30,8 @@ class DocumentDiffTest {
         assertTrue(DocDiffKind.REMOVED in kinds)
         assertEquals(1, result.unchangedCount)
         val changed = result.changes.single { it.kind == DocDiffKind.CHANGED }
-        assertTrue(changed.lines.any { !it.added && it.text.contains("100") })
-        assertTrue(changed.lines.any { it.added && it.text.contains("120") })
+        assertTrue(changed.lines.any { !it.added && it.text.contains("Стоимость указана в договоре.") })
+        assertTrue(changed.lines.any { it.added && it.text.contains("Стоимость уточняется в договоре.") })
     }
 
     @Test

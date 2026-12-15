@@ -35,7 +35,7 @@ class PushFilterTest {
     @Test
     fun informativePushPasses() {
         assertFalse(PushFilter.shouldSkip("Telegram", "Мария: привет, как дела?", false, false))
-        assertFalse(PushFilter.shouldSkip("Банк", "Списание 100 ₽, остаток 100 ₽", false, false))
+        assertFalse(PushFilter.shouldSkip("Банк", "Списание 100 ₽, остаток 1 000 ₽", false, false))
     }
 
     @Test

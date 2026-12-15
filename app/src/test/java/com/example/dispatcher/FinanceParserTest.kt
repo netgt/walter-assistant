@@ -11,14 +11,14 @@ class FinanceParserTest {
 
     @Test
     fun detectsFinancialSms() {
-        assertTrue(FinanceParser.looksFinancial("Покупка 100 ₽ в Магните. Баланс: 100 ₽"))
+        assertTrue(FinanceParser.looksFinancial("Покупка 100,50 ₽ в Магните. Баланс: 1 000 ₽"))
         assertFalse(FinanceParser.looksFinancial("Привет, как дела?"))
     }
 
     @Test
     fun extractsAmount() {
-        assertEquals(1234.5, FinanceParser.extractAmount("Покупка 100 ₽")!!, 0.001)
-        assertEquals(500.0, FinanceParser.extractAmount("Списание 500 ₽")!!, 0.001)
+        assertEquals(100.5, FinanceParser.extractAmount("Покупка 100,50 ₽")!!, 0.001)
+        assertEquals(100.0, FinanceParser.extractAmount("Списание 100 ₽")!!, 0.001)
         assertNull(FinanceParser.extractAmount("без цифр"))
     }
 
@@ -32,7 +32,7 @@ class FinanceParserTest {
 
     @Test
     fun classifiesSpending() {
-        val s = FinanceParser.classifySms("Списание 500 ₽ АЗС Газпромнефть")
+        val s = FinanceParser.classifySms("Списание 100 ₽ АЗС Газпромнефть")
         assertNotNull(s)
         assertTrue(s!!.contains("Расход"))
         assertTrue(s.contains("АЗС и авто"))
@@ -40,7 +40,7 @@ class FinanceParserTest {
 
     @Test
     fun classifiesBalance() {
-        val s = FinanceParser.classifySms("Остаток по счёту: 100 ₽")
+        val s = FinanceParser.classifySms("Остаток по счёту: 1 000,00 ₽")
         assertNotNull(s)
         assertTrue(s!!.contains("Остаток"))
     }
@@ -49,13 +49,13 @@ class FinanceParserTest {
     fun analyzeSummary() {
         val now = System.currentTimeMillis()
         val sms = listOf(
-            Triple("T-Bank", "Покупка 1 000,00 ₽ кафе", now),
-            Triple("T-Bank", "Списание 500 ₽ АЗС", now),
-            Triple("T-Bank", "Остаток 100 ₽", now),
-            Triple("T-Bank", "Зачисление 100 ₽", now)
+            Triple("T-Bank", "Покупка 100,00 ₽ кафе", now),
+            Triple("T-Bank", "Списание 100 ₽ АЗС", now),
+            Triple("T-Bank", "Остаток 2 000,00 ₽", now),
+            Triple("T-Bank", "Зачисление 500 ₽", now)
         )
         val s = FinanceParser.analyze(sms, 30)
-        assertEquals(1500.0, s.total, 0.001)
+        assertEquals(200.0, s.total, 0.001)
         assertEquals(2, s.count)
         assertEquals(1, s.balances.size)
         assertEquals(2, s.byCategory.size)

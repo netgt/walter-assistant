@@ -288,7 +288,7 @@ mod tests {
             path,
             &[(
                 "xl/worksheets/sheet1.xml",
-                r#"<worksheet><sheetData><row><c r="A1" t="inlineStr"><is><t>Покупка</t></is></c><c r="B1"><v>1250</v></c></row></sheetData></worksheet>"#,
+                r#"<worksheet><sheetData><row><c r="A1" t="inlineStr"><is><t>Покупка</t></is></c><c r="B1"><v>100</v></c></row></sheetData></worksheet>"#,
             )],
         );
         let text = xlsx_text(path).unwrap();

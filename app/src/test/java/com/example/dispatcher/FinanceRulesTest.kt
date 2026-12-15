@@ -4,7 +4,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FinanceRulesTest {
-    private val sample = "Покупка 100 RUB Баланс 100 RUB Московский транспорт ··0000"
+    private val sample = "Покупка 100 RUB Баланс 1 000,00 RUB Московский транспорт ··0000"
 
     private fun rule() = FinanceRule(
         id = 1,
@@ -20,8 +20,8 @@ class FinanceRulesTest {
     @Test
     fun userAnchorsExtractFieldsAndFixedCategory() {
         val parsed = rule().structured(sample)
-        assertTrue(parsed.contains("amount=100"))
-        assertTrue(parsed.contains("balance=100"))
+        assertTrue(parsed.contains("amount=100,00"))
+        assertTrue(parsed.contains("balance=1 000,00"))
         assertTrue(parsed.contains("category=Такси и транспорт"))
         assertTrue(parsed.contains("card=0000"))
     }
@@ -36,7 +36,7 @@ class FinanceRulesTest {
         """.trimIndent()
         val result = FinanceRules.learn(null, query)
         assertTrue(result.contains("\"saved\":true"))
-        assertTrue(result.contains("amount=100"))
+        assertTrue(result.contains("amount=100,00"))
         assertTrue(FinanceRules.fromJson(org.json.JSONObject(result).getString("rules")).size == 1)
     }
 }

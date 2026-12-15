@@ -14,7 +14,7 @@ class DocumentSectionsTest {
             Первый пункт.
             ## Страница 2
             2. Оплата
-            Стоимость 100 рублей.
+            Стоимость указана в договоре.
         """.trimIndent()
         val sections = DocumentSections.split(text)
         assertEquals(3, sections.size)
@@ -23,7 +23,7 @@ class DocumentSectionsTest {
         assertEquals(1, sections[1].pageStart)
         assertEquals("2. Оплата", sections[2].title)
         assertEquals(2, sections[2].pageStart)
-        assertTrue(sections[2].text.contains("100 рублей"))
+        assertTrue(sections[2].text.contains("Стоимость указана в договоре."))
     }
 
     @Test

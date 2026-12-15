@@ -47,7 +47,7 @@ class MemoryStoreTest {
         var s = MemoryStore.empty()
         val thread = listOf(
             Msg(true, "что за сумма?"),
-            Msg(false, "расход 500 ₽"),
+            Msg(false, "расход 100 ₽"),
             Msg(true, "запомни про неё")
         )
         val blk = MemoryStore.buildMemoryBlock(s, mapOf("sms|Т-Банк|123" to thread))

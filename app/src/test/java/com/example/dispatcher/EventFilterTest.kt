@@ -31,7 +31,7 @@ class EventFilterTest {
     fun pushFilterMatchesSourceTitleTextAndPackage() {
         assertTrue(EventFilter.matchesPush(bank, "Альфа"))
         assertTrue(EventFilter.matchesPush(bank, "Выписка"))
-        assertTrue(EventFilter.matchesPush(bank, "550000"))
+        assertTrue(EventFilter.matchesPush(bank, "100"))
         assertTrue(EventFilter.matchesPush(bank, "bank.pkg"))
         assertFalse(EventFilter.matchesPush(bank, "Telegram"))
         assertTrue(EventFilter.matchesPush(bank, ""))
@@ -39,9 +39,9 @@ class EventFilterTest {
 
     @Test
     fun smsFilterUsesSameQueryRules() {
-        assertTrue(EventFilter.matchesSms("T-Bank", "Покупка 1000", "bank"))
-        assertTrue(EventFilter.matchesSms("T-Bank", "Покупка 1000", "1000"))
-        assertFalse(EventFilter.matchesSms("T-Bank", "Покупка 1000", "Walter"))
+        assertTrue(EventFilter.matchesSms("T-Bank", "Покупка 100", "bank"))
+        assertTrue(EventFilter.matchesSms("T-Bank", "Покупка 100", "100"))
+        assertFalse(EventFilter.matchesSms("T-Bank", "Покупка 100", "Walter"))
         assertTrue(EventFilter.matchesSms("Walter", "Алерт", "уолтер"))
     }
 }
