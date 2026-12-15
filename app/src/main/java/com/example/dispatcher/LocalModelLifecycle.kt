@@ -36,7 +36,8 @@ object LocalModelLifecycle {
 
     fun isInstalled(ctx: Context): Boolean = modelFile(ctx).isFile && hashFile(ctx).readTextOrEmpty() == MODEL_SHA256
     fun isRunning(): Boolean = process != null
-    fun status(ctx: Context): String = if (isInstalled(ctx)) "модель установлена" else "модель не скачана"
+    fun modelName(): String = MODEL_NAME
+    fun status(ctx: Context): String = if (isInstalled(ctx)) "установлена" else "не установлена"
     fun processStatus(ctx: Context): String = if (isRunning()) "llama.cpp: запущено" else "llama.cpp: остановлено"
 
     suspend fun ensureInstalled(ctx: Context): String = withContext(Dispatchers.IO) {

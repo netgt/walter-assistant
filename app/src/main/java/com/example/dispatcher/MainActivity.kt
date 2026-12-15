@@ -7242,9 +7242,14 @@ private fun OfflineModelBlock() {
             statusTick++
         }
     }
-    Text("Локальная модель для кратких offline-ответов. Модель скачивается один раз и используется только для digest/read-content.", fontSize = 12.sp, color = DsHint)
+    Text("Локальная модель для коротких offline ответов при отсутствии сети.", fontSize = 12.sp, color = DsHint)
     Spacer(Modifier.height(8.dp))
-    Text(status, fontSize = 12.sp, color = DsText)
+    val modelInstalled = LocalModelLifecycle.isInstalled(ctx)
+    Text(
+        "${LocalModelLifecycle.modelName()}: ${LocalModelLifecycle.status(ctx)}",
+        fontSize = 12.sp,
+        color = if (modelInstalled) Color(0xFF2F7A4D) else Color(0xFFC0392B)
+    )
     Spacer(Modifier.height(4.dp))
     key(statusTick) {
         val running = LocalModelLifecycle.isRunning()

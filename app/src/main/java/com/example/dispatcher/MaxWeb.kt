@@ -76,8 +76,7 @@ object MaxWeb {
     suspend fun status(): String = mutex.withLock {
         prepareHidden()
         if (!awaitPage()) return@withLock "MAX Web: страница не загрузилась."
-        val s = scanStatus()
-        if (s.first == "ready") "MAX Web: ready (вход выполнен)."
+        if (waitReady(8_000)) "MAX Web: ready (вход выполнен)."
         else "MAX Web: login required. Запусти max_login и отсканируй QR-код."
     }
 
@@ -177,26 +176,44 @@ object MaxWeb {
     }
 
     /** null — вход выполнен, иначе текст ошибки. */
-    private suspend fun ensureReady(): String? {
+    private suspend fun ensureReady(): String? = if (waitReady(12_000)) null else "login_required"
+
+    /** Ждёт загрузку чатов; экран входа определяет только при отсутствии списка чатов. */
+    private suspend fun waitReady(timeoutMs: Long): Boolean {
         val start = SystemClock.uptimeMillis()
-        while (SystemClock.uptimeMillis() - start < 12_000) {
+        var loginSeen = 0
+        while (SystemClock.uptimeMillis() - start < timeoutMs) {
             val s = scanStatus()
-            if (s.first == "ready") return null
-            delay(500)
+            if (s.chats > 0) return true
+            if (s.loginVisible) {
+                loginSeen++
+                if (loginSeen >= 3) return false
+            } else {
+                loginSeen = 0
+            }
+            delay(350)
         }
-        return "login_required"
+        return false
     }
 
-    private suspend fun scanStatus(): Pair<String, Int> {
+    private data class MaxStatus(val chats: Int, val loginVisible: Boolean)
+
+    private suspend fun scanStatus(): MaxStatus {
         val raw = evalRaw(
             "(() => {" +
                 "const els = Array.from(document.querySelectorAll(" + jsonStr(CHAT_SELECTORS) + "));" +
                 "const chats = els.filter(e => { const r = e.getBoundingClientRect(); return r.width >= 40 && r.height >= 16; }).length;" +
-                "return {chats: chats};" +
+                "const hasList = !!document.querySelector('.scrollListScrollable');" +
+                "const text = ((document.body && document.body.innerText) || '').toLowerCase();" +
+                "const qr = Array.from(document.querySelectorAll('canvas,[class*=\"qr\"],[class*=\"QR\"],[class*=\"qrcode\"]')).some(e => { const r=e.getBoundingClientRect(); return r.width>40 && r.height>40; });" +
+                "const loginWords = /(войти|авториз|вход|логин|войдите|отсканиру|сканиру|qr[- ]?код|qr code)/i.test(text);" +
+                "return {chats: chats, loginVisible: !hasList && (qr || loginWords)};" +
                 "})()"
         )
-        val chats = runCatching { org.json.JSONObject(raw).optInt("chats", 0) }.getOrDefault(0)
-        return (if (chats > 0) "ready" else "login_required") to chats
+        return runCatching {
+            val o = org.json.JSONObject(raw)
+            MaxStatus(o.optInt("chats", 0), o.optBoolean("loginVisible", false))
+        }.getOrDefault(MaxStatus(0, false))
     }
 
     private suspend fun clickChat(query: String, scroll: Boolean = false): Boolean {
