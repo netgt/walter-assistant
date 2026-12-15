@@ -61,6 +61,7 @@ fun MaxWebHost() {
             }
             AndroidView(
                 factory = { ctx ->
+                    if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
                     WebView(ctx).apply {
                         setBackgroundColor(AndroidColor.WHITE)
                         settings.javaScriptEnabled = true

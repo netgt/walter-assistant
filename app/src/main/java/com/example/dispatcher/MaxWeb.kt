@@ -84,16 +84,16 @@ object MaxWeb {
     suspend fun list(): String = mutex.withLock {
         prepareHidden()
         if (!awaitPage() || ensureReady() != null) return@withLock "MAX Web требует входа. Запусти max_login и отсканируй QR-код."
-        val chats = extractChats()
+        val chats = loadChats(60)
         if (chats.isEmpty()) "MAX Web: видимых чатов нет."
-        else chats.take(60).joinToString("\n") { "• ${it.first}${if (it.second.isNotBlank()) " — ${it.second}" else ""}" }
+        else chats.joinToString("\n") { "• ${it.first}${if (it.second.isNotBlank()) " — ${it.second}" else ""}" }
     }
 
     suspend fun read(query: String): String = mutex.withLock {
         if (query.isBlank()) return@withLock "max_read: укажи название чата (max_list)."
         prepareHidden()
         if (!awaitPage() || ensureReady() != null) return@withLock "MAX Web требует входа. Запусти max_login и отсканируй QR-код."
-        if (!clickChat(query)) return@withLock "чат «$query» не найден в списке (max_list)."
+        if (!clickChat(query, scroll = true)) return@withLock "чат «$query» не найден в списке (max_list)."
         delay(900)
         val messages = extractMessages()
         if (messages.isEmpty()) "Чат «$query»: видимых сообщений нет."
@@ -104,7 +104,7 @@ object MaxWeb {
         val spec = runCatching { parseSendSpec(query) }.getOrElse { return@withLock it.message ?: "max_send: неверный query." }
         prepareHidden()
         if (!awaitPage() || ensureReady() != null) return@withLock "MAX Web требует входа. Запусти max_login и отсканируй QR-код."
-        if (!clickChat(spec.first)) return@withLock "чат «${spec.first}» не найден в списке (max_list)."
+        if (!clickChat(spec.first, scroll = true)) return@withLock "чат «${spec.first}» не найден в списке (max_list)."
         delay(700)
         val set = evalRaw(
             "(() => {" +
@@ -199,7 +199,19 @@ object MaxWeb {
         return (if (chats > 0) "ready" else "login_required") to chats
     }
 
-    private suspend fun clickChat(query: String): Boolean {
+    private suspend fun clickChat(query: String, scroll: Boolean = false): Boolean {
+        if (!scroll) return clickChatCurrent(query)
+        loadChats(60)
+        scrollChatsTop()
+        repeat(10) {
+            if (clickChatCurrent(query)) return true
+            if (!scrollChatsStep(down = true)) return false
+            delay(550)
+        }
+        return false
+    }
+
+    private suspend fun clickChatCurrent(query: String): Boolean {
         val raw = evalRaw(
             "(() => {" +
                 "const q = " + jsonStr(query.trim().lowercase()) + ";" +
@@ -215,14 +227,56 @@ object MaxWeb {
         return evalBool(raw, "ok")
     }
 
+    /** MAX Web догружает чаты при прокрутке: собираем все страницы списка. */
+    private suspend fun loadChats(limit: Int): List<Pair<String, String>> {
+        delay(1200)
+        val merged = LinkedHashMap<String, String>()
+        fun merge(items: List<Pair<String, String>>) {
+            items.forEach { (title, preview) -> if (!merged.containsKey(title)) merged[title] = preview }
+        }
+        merge(extractChats())
+        var stable = 0
+        var page = 0
+        while (page < 8 && merged.size < limit) {
+            page++
+            val moved = scrollChatsStep(down = true)
+            delay(850)
+            val before = merged.size
+            merge(extractChats())
+            if (merged.size == before) stable++ else stable = 0
+            if (!moved && merged.size < 10 && page < 4) {
+                delay(600)
+                continue
+            }
+            if (!moved || stable >= 2) break
+        }
+        scrollChatsTop()
+        return merged.entries.map { it.key to it.value }.take(limit)
+    }
+
+    private suspend fun scrollChatsStep(down: Boolean): Boolean {
+        val raw = evalRaw(
+            "(() => {const s=document.querySelector('.scrollListScrollable');if(!s)return false;" +
+                "const b=s.scrollTop;const max=Math.max(0,s.scrollHeight-s.clientHeight);" +
+                "const t=" + (if (down) "Math.min(max,b+Math.max(300,s.clientHeight*0.8))" else "0") + ";" +
+                "s.scrollTop=t;s.dispatchEvent(new Event('scroll'));return Math.abs(s.scrollTop-b)>2;})()"
+        )
+        return raw.trim() == "true"
+    }
+
+    private suspend fun scrollChatsTop() {
+        evalRaw("(()=>{const s=document.querySelector('.scrollListScrollable');if(s){s.scrollTop=0;s.dispatchEvent(new Event('scroll'));}return true;})()")
+    }
+
     private suspend fun extractChats(): List<Pair<String, String>> {
         val raw = evalRaw(
             "(() => {" +
                 "const seen = new Set(); const out = [];" +
                 "for (const el of document.querySelectorAll(" + jsonStr(CHAT_SELECTORS) + ")) {" +
                 " const r = el.getBoundingClientRect(); if (r.width < 40 || r.height < 16) continue;" +
-                " const raw = ((el.innerText || el.textContent) || '').replace(/\\u00a0/g, ' ').replace(/[ \\t]+/g, ' ').trim();" +
-                " if (!raw || raw.length > 400) continue;" +
+                " const rawFull = ((el.innerText || el.textContent) || '').replace(/\\u00a0/g, ' ').replace(/[ \\t]+/g, ' ').trim();" +
+                " if (!rawFull) continue;" +
+                " const raw = rawFull.length > 4000 ? rawFull.slice(0, 4000) : rawFull;" +
                 " const lines = raw.split('\\n').map(s => s.trim()).filter(Boolean);" +
                 " const titleNode = el.querySelector('h3.title');" +
                 " const title = (((titleNode && titleNode.innerText) || lines[0] || raw).trim()).slice(0, 120);" +
