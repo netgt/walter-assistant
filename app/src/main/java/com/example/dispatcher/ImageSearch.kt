@@ -76,6 +76,7 @@ object ImageSearch {
             .put("queryText", query)
             .put("familyMode", "FAMILY_MODE_MODERATE")
             .put("page", "0"))
+            .put("imageSpec", org.json.JSONObject().put("size", "IMAGE_SIZE_LARGE"))
             .put("responseFormat", "FORMAT_XML")
         val raw = client.newCall(Request.Builder().url(endpoint)
             .header("Authorization", "Api-Key $key")
@@ -102,7 +103,7 @@ object ImageSearch {
             val props = (node as? org.w3c.dom.Element)?.getElementsByTagName("image-properties")?.item(0) as? org.w3c.dom.Element
                 ?: continue
             fun text(tag: String): String = props.getElementsByTagName(tag).item(0)?.textContent.orEmpty()
-            val thumb = text("thumbnail-link").replace("http://", "https://")
+            val thumb = text("image-link").ifBlank { text("thumbnail-link") }.replace("http://", "https://")
             val page = text("html-link").ifBlank { text("image-link") }
             if (thumb.startsWith("https://")) {
                 out += FileRef(text("domain").ifBlank { "image" }, thumb, "image", 0L, url = page, source = "Yandex Advanced")

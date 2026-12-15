@@ -30,7 +30,7 @@ class ImageSearchTest {
         val xml = """<yandexsearch><results><grouping><group><doc><url>https://example.com/cat</url><domain>example.com</domain><image-properties><thumbnail-link>http://img.example/cat.jpg</thumbnail-link><html-link>https://example.com/page</html-link><image-link>https://img.example/full.jpg</image-link></image-properties></doc></group></grouping></results></yandexsearch>"""
         val images = ImageSearch.parseAdvancedXml(xml, 4)
         assertEquals(1, images.size)
-        assertEquals("https://img.example/cat.jpg", images[0].path)
+        assertEquals("https://img.example/full.jpg", images[0].path)
         assertEquals("https://example.com/page", images[0].url)
         assertEquals("Yandex Advanced", images[0].source)
     }
