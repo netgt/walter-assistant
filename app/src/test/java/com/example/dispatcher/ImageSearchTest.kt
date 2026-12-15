@@ -12,6 +12,7 @@ class ImageSearchTest {
         assertEquals("image", images[0].kind)
         assertEquals("https://img.example/cat.jpg", images[0].path)
         assertEquals("https://commons.example/cat", images[0].url)
+        assertEquals("Wikimedia Commons", images[0].source)
     }
 
     @Test
@@ -21,6 +22,7 @@ class ImageSearchTest {
         assertEquals(1, images.size)
         assertEquals("https://avatars.mds.yandex.net/cat.jpg", images[0].path)
         assertEquals("https://example.com/cat.jpg", images[0].url)
+        assertEquals("Yandex Images", images[0].source)
     }
 
     @Test
@@ -30,6 +32,7 @@ class ImageSearchTest {
         assertEquals(1, images.size)
         assertEquals("https://img.example/cat.jpg", images[0].path)
         assertEquals("https://example.com/page", images[0].url)
+        assertEquals("Yandex Advanced", images[0].source)
     }
 
     @Test

@@ -42,7 +42,7 @@ object ImageSearch {
             val thumb = info.optString("thumburl", info.optString("url"))
             val pageUrl = info.optString("descriptionurl", info.optString("url"))
             if (thumb.startsWith("https://")) {
-                out += FileRef(page.optString("title", "image"), thumb, "image", 0L, url = pageUrl)
+                out += FileRef(page.optString("title", "image"), thumb, "image", 0L, url = pageUrl, source = "Wikimedia Commons")
             }
         }
         val filtered = if (query.contains("black", ignoreCase = true)) {
@@ -105,7 +105,7 @@ object ImageSearch {
             val thumb = text("thumbnail-link").replace("http://", "https://")
             val page = text("html-link").ifBlank { text("image-link") }
             if (thumb.startsWith("https://")) {
-                out += FileRef(text("domain").ifBlank { "image" }, thumb, "image", 0L, url = page)
+                out += FileRef(text("domain").ifBlank { "image" }, thumb, "image", 0L, url = page, source = "Yandex Advanced")
             }
         }
         return out.take(limit)
@@ -132,7 +132,7 @@ object ImageSearch {
             val page = originals.getOrNull(i) ?: thumb
             val httpsThumb = if (thumb.startsWith("//")) "https:$thumb" else thumb
             if (!httpsThumb.startsWith("https://")) return@mapIndexedNotNull null
-            FileRef("image ${i + 1}", httpsThumb, "image", 0L, url = page)
+            FileRef("image ${i + 1}", httpsThumb, "image", 0L, url = page, source = "Yandex Images")
         }.take(limit)
     }
 }

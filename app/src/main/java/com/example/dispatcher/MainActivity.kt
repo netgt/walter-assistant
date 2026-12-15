@@ -3083,7 +3083,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     .put("k", f.kind).put("s", f.size).put("d", f.isDir)
                     .also { fo -> f.diskPath?.let { fo.put("dp", it) } }
                     .also { fo -> f.diskAcc?.let { fo.put("da", it) } }
-                    .also { fo -> f.url?.let { fo.put("url", it) } })
+                    .also { fo -> f.url?.let { fo.put("url", it) } }
+                    .also { fo -> f.source?.let { fo.put("src", it) } })
             }
             o.put("fl", fl)
         }
@@ -3140,7 +3141,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         fo.optBoolean("d", false),
                         fo.optString("dp", "").takeIf { it.isNotBlank() },
                         fo.optString("da", "").takeIf { it.isNotBlank() },
-                        fo.optString("url", "").takeIf { it.isNotBlank() }
+                        fo.optString("url", "").takeIf { it.isNotBlank() },
+                        fo.optString("src", "").takeIf { it.isNotBlank() }
                     )
                 }
             } catch (e: Exception) {
@@ -6345,7 +6347,15 @@ private fun ToolSettingsBlock(cardActions: CardActions) {
                         }
                         if (imageSearchProvider == "advanced") {
                             var imageApiUrl by remember { mutableStateOf(selectedPrefs.getString(Prefs.KEY_YANDEX_IMAGE_URL, "https://searchapi.api.cloud.yandex.net/v2/image/search") ?: "") }
-                            var imageApiKey by remember { mutableStateOf(SecurePrefs.read(ctx, selectedPrefs, Prefs.KEY_YANDEX_IMAGE_KEY, "")) }
+                            var imageApiKey by remember { mutableStateOf(SecurePrefs.read(ctx, selectedPrefs, Prefs.KEY_YANDEX_IMAGE_KEY, "").ifBlank {
+                                SecurePrefs.read(ctx, selectedPrefs, Prefs.KEY_YANDEX_KEY, "")
+                            }) }
+                            LaunchedEffect(Unit) {
+                                val current = SecurePrefs.read(ctx, selectedPrefs, Prefs.KEY_YANDEX_KEY, "")
+                                if (current.isNotBlank() && SecurePrefs.read(ctx, selectedPrefs, Prefs.KEY_YANDEX_IMAGE_KEY, "").isBlank()) {
+                                    cardActions.saveToolSetting("image_search.advanced.key", current)
+                                }
+                            }
                             OutlinedTextField(
                                 value = imageApiUrl,
                                 onValueChange = {
@@ -6363,7 +6373,7 @@ private fun ToolSettingsBlock(cardActions: CardActions) {
                                     imageApiKey = it
                                     cardActions.saveToolSetting("image_search.advanced.key", it)
                                 },
-                                label = { Text("Yandex Advanced API key (по умолчанию — ключ поиска)") },
+                                label = { Text("Yandex Advanced API key") },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation()
@@ -8041,7 +8051,7 @@ private fun FileCardView(ref: FileRef, cardActions: CardActions) {
                 Text(ref.name, fontSize = 13.sp, color = DsText, fontFamily = Mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     when {
-                        ref.url != null -> "Wikimedia Commons"
+                        ref.url != null -> ref.source ?: "Источник"
                         ref.kind == "dir" && isDisk -> "папка на Диске"
                         ref.kind == "dir" -> "папка"
                         isDisk -> FileStore.fmtSize(ref.size) + " · Диск"
