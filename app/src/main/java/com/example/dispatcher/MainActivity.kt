@@ -219,6 +219,11 @@ internal val READ_TOOLS = listOf(
     ToolDesc("tg_send", "Отправляю в Telegram…", "отправка текста через TDLib; query JSON: chat, text, confirmed=true только после ask_confirm и текстового подтверждения пользователя"),
     ToolDesc("tg_download", "Скачиваю из Telegram…", "скачать вложение через TDLib; query JSON: chat, messageId или fileId текущей сессии, attachment, to; предпочитай стабильный messageId из tg_history; файл показывается карточкой"),
     ToolDesc("tg_send_file", "Отправляю файл в Telegram…", "отправка локального файла через TDLib; query JSON: chat, path, caption, confirmed=true только после ask_confirm и текстового подтверждения пользователя"),
+    ToolDesc("max_login", "Открываю MAX Web…", "открыть MAX Web в WebView для ручного входа по QR-коду; пользователь сам сканирует QR и нажимает «Готово»; cookies/QR не выводятся"),
+    ToolDesc("max_status", "Проверяю вход MAX…", "проверить, выполнен ли вход в MAX Web; личные данные не возвращает"),
+    ToolDesc("max_list", "Читаю чаты MAX…", "список видимых чатов MAX Web: название и превью; войти заранее через max_login"),
+    ToolDesc("max_read", "Читаю MAX…", "видимые сообщения выбранного чата MAX Web; query — название чата (из max_list); история ограничена загруженным DOM"),
+    ToolDesc("max_send", "Отправляю в MAX…", "отправка текста в чат MAX Web; query JSON: chat, text, confirm:true только после ask_confirm и текстового подтверждения пользователя"),
     ToolDesc("fetch_url", "Читаю страницу…", "прямой HTTPS GET произвольной HTTP/HTTPS-страницы по полному URL; без специальных обработчиков сервисов"),
     ToolDesc("fetch_browser", "Читаю через браузер…", "отдельный WebView с JavaScript для JS-страниц; query — полный HTTP/HTTPS URL; fetch_url остаётся чистым GET"),
     ToolDesc("geocode", "Ищу адрес…", "геокодинг места (Яндекс Геокодер): query — адрес или название места; возвращает координаты и точный адрес"),
@@ -2638,6 +2643,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 )
 
                 val rows = buildRows(messages, threads, expandedKeys.toSet())
+                Box(Modifier.fillMaxSize()) {
+                MaxWebHost()
                 if (showSettings) {
                     SettingsScreen(
                         apiUrl = apiUrl,
@@ -2705,7 +2712,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         onOpenPushSettings = {
                             pushSettingsLauncher.launch(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         },
-                        usageGranted = CapabilityUsage.hasSystemAccess(this),
+                        usageGranted = CapabilityUsage.hasSystemAccess(ctx),
                         onRequestUsageStats = {
                             startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         },
@@ -3061,6 +3068,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     )
                 }
                 }
+                }
             }
         }
     }
@@ -3334,6 +3342,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 - tg_send: отправить текст через TDLib; "query" — JSON {"chat":"id/@username/название","text":"полный текст","confirmed":true}. Перед отправкой ОБЯЗАТЕЛЬНО ask_confirm с чатом и текстом; только после текстового «подтверди» повтори tg_send с confirmed=true
 - tg_download: скачать вложение через TDLib; "query" — JSON {"chat":"id/@username/название","messageId":123,"fileId":456,"attachment":"имя при необходимости","to":"подпапка Download/walter-telegram (необязательно)"}; предпочитай стабильный messageId из tg_history, fileId действителен только в текущей TDLib-сессии и проверяется по истории чата
 - tg_send_file: отправить локальный файл через TDLib; "query" — JSON {"chat":"id/@username/название","path":"/полный/путь","caption":"подпись","confirmed":true}. Перед отправкой ОБЯЗАТЕЛЬНО ask_confirm с чатом, файлом и подписью; только после текстового «подтверди» повтори tg_send_file с confirmed=true
+- max_login: открыть MAX Web в WebView для ручного QR-входа; пользователь сам сканирует QR и нажимает «Готово»; cookies и QR не выводятся
+- max_status: проверить, выполнен ли вход в MAX Web
+- max_list: список видимых чатов MAX Web
+- max_read: видимые сообщения чата MAX Web; "query" — название чата из max_list
+- max_send: отправить текст в MAX Web; "query" — JSON {"chat":"название","text":"полный текст","confirm":true}; ОБЯЗАТЕЛЬНО ask_confirm и confirm=true только после текстового «подтверди». Фонового polling в MAX нет
 - все фоновые оповещения исполняет BackgroundAlertWorker через WorkManager, включая почту, SMS, календарь и общий tool-loop. Telegram сохраняет baseline и cursor; невалидный ответ модели не двигает cursor. Дайджест в text должен быть готовым результатом. Внешняя доставка возможна только после подтверждения при создании алерта
 - fetch_url: прямой HTTPS GET произвольной HTTP/HTTPS-страницы по полному URL в "query"; никаких специальных обработчиков сервисов
 - fetch_browser: отдельный WebView с JavaScript для JS-страниц; "query" — полный HTTP/HTTPS URL; используй только если обычный fetch_url не дал содержимого или страница явно требует JavaScript; fetch_url остаётся чистым GET
@@ -4723,6 +4736,19 @@ $mem
         return true
     }
 
+    private suspend fun maxSendData(query: String): String {
+        if (watchMode) return "MAX Web недоступен в фоновом режиме."
+        val o = runCatching { JSONObject(query) }.getOrNull()
+            ?: return "Для max_send нужен JSON: chat, text, confirm:true."
+        val payload = JSONObject().put("chat", o.optString("chat").trim()).put("text", o.optString("text")).toString()
+        val confirmed = o.optBoolean("confirm", o.optBoolean("confirmed", false))
+        if (!confirmed || !ActionConfirmation.consume("max_send", payload)) {
+            ActionConfirmation.prepare("max_send", payload, replayQuery = o.toString())
+            return "Сообщение НЕ отправлено. Сначала вызови ask_confirm с чатом и полным текстом. После текстового «подтверди» повтори max_send с confirm=true."
+        }
+        return MaxWeb.send(query)
+    }
+
     private suspend fun telegramChatsData(query: String): String = withContext(Dispatchers.IO) {
         runCatching {
             val o = if (query.trim().startsWith("{")) JSONObject(query) else null
@@ -5673,6 +5699,11 @@ $mem
         "tg_send"     -> telegramSendData(a.query ?: "")
         "tg_download" -> telegramDownloadData(a.query ?: "", onFiles)
         "tg_send_file" -> telegramSendFileData(a.query ?: "")
+        "max_login" -> if (watchMode) "MAX Web недоступен в фоновом режиме." else MaxWeb.login()
+        "max_status" -> if (watchMode) "MAX Web недоступен в фоновом режиме." else MaxWeb.status()
+        "max_list" -> if (watchMode) "MAX Web недоступен в фоновом режиме." else MaxWeb.list()
+        "max_read" -> if (watchMode) "MAX Web недоступен в фоновом режиме." else MaxWeb.read(a.query ?: "")
+        "max_send" -> maxSendData(a.query ?: "")
         "read_apps"   -> readAppsData()
         "open_capability" -> openCapability(a.query ?: "")
         "capability_scan" -> capabilityScanData()
@@ -6254,7 +6285,9 @@ private fun ToolSettingsBlock(cardActions: CardActions) {
         Group("Публичные ссылки Диска", "disk_publish",
             "OAuth-токен Яндекс Диска для публикации файлов по ссылке.", "disk_publish"),
         Group("Telegram (TDLib)", "tg_chats · tg_history · tg_send · tg_send_file · tg_download",
-            "Вход по номеру телефона, коду и паролю 2FA. Сессия сохраняется на устройстве.", "telegram")
+            "Вход по номеру телефона, коду и паролю 2FA. Сессия сохраняется на устройстве.", "telegram"),
+        Group("MAX Web", "max_login · max_status · max_list · max_read · max_send",
+            "Личная сессия web.max.ru в WebView: ручной QR-вход, чтение чатов и отправка с подтверждением. Без фонового polling.", "max_web")
     )
     var expandedName by remember { mutableStateOf<String?>(null) }
     var editKey by remember { mutableStateOf<String?>(null) }
@@ -6264,8 +6297,9 @@ private fun ToolSettingsBlock(cardActions: CardActions) {
     Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
         groups.forEach { g ->
             val isTelegram = g.representative == "telegram"
+            val isMaxWeb = g.representative == "max_web"
             val c = byName[g.representative]
-            if (!isTelegram && c == null) return@forEach
+            if (!isTelegram && !isMaxWeb && c == null) return@forEach
             val editable = c?.settings?.filter { it.editKey != null } ?: emptyList()
             val expanded = expandedName == g.title
             Column(
@@ -6295,6 +6329,9 @@ private fun ToolSettingsBlock(cardActions: CardActions) {
                     if (isTelegram) {
                         Spacer(Modifier.height(8.dp))
                         TelegramAuthBlock()
+                    } else if (isMaxWeb) {
+                        Spacer(Modifier.height(8.dp))
+                        MaxWebAuthBlock()
                     } else {
                     if (g.representative == "web_search") {
                         var providerMenu by remember { mutableStateOf(false) }
@@ -7313,6 +7350,58 @@ private fun RemoteMailBlock() {
         }
         Spacer(Modifier.height(6.dp))
         RoundIconButton(R.drawable.ic_check, "Сохранить Remote Tasks") { save() }
+    }
+}
+
+@Composable
+private fun MaxWebAuthBlock() {
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Text("Вход в MAX Web через WebView", fontSize = 13.sp, color = DsText, fontFamily = Mono)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Откройте MAX Web, отсканируйте QR-код и нажмите «Готово». Сессия хранится в cookies приложения. Фонового polling нет.",
+            fontSize = 11.sp, color = DsHint, fontFamily = Mono, lineHeight = 16.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = {
+                busy = true
+                scope.launch {
+                    status = runCatching { MaxWeb.login() }.getOrElse { it.message ?: "Не удалось открыть MAX Web" }
+                    busy = false
+                }
+            },
+            enabled = !busy
+        ) { Text(if (busy) "Открываю…" else "Открыть MAX Web для входа") }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        status = runCatching { MaxWeb.status() }.getOrElse { it.message ?: "Проверка не удалась" }
+                        busy = false
+                    }
+                },
+                enabled = !busy
+            ) { Text("Проверить вход") }
+            TextButton(
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        status = runCatching { MaxWeb.logout() }.getOrElse { it.message ?: "Сброс не удался" }
+                        busy = false
+                    }
+                },
+                enabled = !busy
+            ) { Text("Сбросить сессию") }
+        }
+        if (status.isNotBlank()) {
+            Text(status, fontSize = 11.sp, color = DsHint, fontFamily = Mono, lineHeight = 16.sp)
+        }
     }
 }
 
