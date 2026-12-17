@@ -126,6 +126,7 @@ fn environment_section(cwd: &Path) -> String {
     lines.push(format!("- Оболочка ($SHELL): {}", shell_string()));
     lines.push(format!("- Графическая сессия: {}", session_type()));
     lines.push(format!("- Пакетный менеджер: {}", package_manager()));
+    lines.push(runtime_model_instruction(&crate::config::Config::load()));
     lines.push(format!("- Пользователь: {}", user_status()));
     lines.push(format!("- Привилегии: {}", privileges()));
     lines.join("\n")
@@ -208,6 +209,14 @@ fn final_block() -> String {
 - После каждого инструмента придёт сообщение ДАННЫЕ — продолжай текущую задачу, пока не будет готов финальный ответ.
 - chat — финальный ответ пользователю: весь текст — в поле "reply"; после него задача завершена.
 - Ответ форматируй как markdown: ключевые выводы **жирным**, длинные ответы — с заголовками ## и списками; код и команды — в блоках ```."#.to_string()
+}
+
+/// Безопасная модельная самоидентификация: только config, без версии по догадке.
+fn runtime_model_instruction(config: &crate::config::Config) -> String {
+    format!(
+        "- Активная модель backend: {}. При вопросе о модели называй именно её и не приписывай другую версию.",
+        config.model_name
+    )
 }
 
 /// Текущее время: Europe/Moscow, если часовой пояс так определён, иначе —
@@ -479,5 +488,14 @@ mod tests {
         let plain = build("MEMORY_MARKER", "", "TOOLS_MARKER");
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         assert!(plain.contains(&cwd.display().to_string()), "cwd процесса не показан:\n{plain}");
+    }
+
+    #[test]
+    fn runtime_model_instruction_uses_config_without_secrets() {
+        let config = crate::config::Config::default();
+        let instruction = runtime_model_instruction(&config);
+        assert!(instruction.contains(&config.model_name));
+        assert!(!instruction.contains("api_key"));
+        assert!(!instruction.contains("token"));
     }
 }

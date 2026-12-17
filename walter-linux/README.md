@@ -4,6 +4,13 @@
 
 ## Статус
 
+v0.32.10:
+
+- в system prompt добавлена безопасная `runtime_model_instruction` с фактическим `Config.model_name`;
+- Walter больше не должен приписывать себе другую версию при смене профиля;
+- проверка подтверждает: активный profile и API response содержат `deepseek-flash`, а не `deepseek-v4-pro`;
+- regression test модели без секретов; Release core/tools/cli/SHA256.
+
 v0.32.9 — MAX Web resource lifecycle:
 
 - `resolve_page` использует CDP `/json/list` + `get_page(target_id)` вместо нестабильного `Browser::pages()`, поэтому polling не создаёт новые страницы;
