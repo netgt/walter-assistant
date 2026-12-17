@@ -461,6 +461,15 @@ struct StreamHandle {
     child: Arc<Mutex<std::process::Child>>,
 }
 
+impl Drop for StreamHandle {
+    fn drop(&mut self) {
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 fn spawn_stream_tool(tool: &crate::external_tools::BackgroundTool) -> Option<StreamHandle> {
     use std::process::{Command, Stdio};
     let mut child = Command::new(&tool.executable)

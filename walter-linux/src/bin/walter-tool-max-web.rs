@@ -27,6 +27,7 @@ use walter_linux::config::Config;
 use walter_linux::tool_runtime;
 
 use chromiumoxide::{Browser, Page};
+use chromiumoxide::cdp::browser_protocol::target::TargetId;
 use futures_util::StreamExt;
 
 /// CDP-адрес видимого браузера (loopback, только QR-вход).
@@ -439,29 +440,52 @@ fn cdp_visible_unavailable() -> String {
 }
 
 /// Выбирает вкладку web.max.ru, иначе любую http-вкладку, иначе открывает новую.
+/// Дубликаты MAX закрываются, чтобы polling не накапливал страницы и workers.
 async fn resolve_page(session: &BrowserSession) -> Result<Page, String> {
-    let pages = session
-        .browser
-        .pages()
+    let client = reqwest::Client::new();
+    let targets: Vec<Value> = client
+        .get(format!("{HIDDEN_CDP_URL}/json/list"))
+        .send()
         .await
-        .map_err(|_| "список вкладок недоступен.".to_string())?;
-
-    for page in &pages {
-        if let Ok(Some(url)) = page.url().await {
-            if url.starts_with("http") && url.contains("max.ru") {
-                return Ok(page.clone());
-            }
+        .map_err(|_| "CDP /json/list недоступен.".to_string())?
+        .json()
+        .await
+        .unwrap_or_default();
+    let mut selected: Option<String> = None;
+    for target in &targets {
+        if target.get("type").and_then(Value::as_str) != Some("page") {
+            continue;
+        }
+        let url = target.get("url").and_then(Value::as_str).unwrap_or("");
+        if url.starts_with("http") && url.contains("max.ru") {
+            selected = target.get("id").and_then(Value::as_str).map(str::to_string);
+            break;
         }
     }
-    for page in &pages {
-        if let Ok(Some(url)) = page.url().await {
+    if selected.is_none() {
+        for target in &targets {
+            if target.get("type").and_then(Value::as_str) != Some("page") {
+                continue;
+            }
+            let url = target.get("url").and_then(Value::as_str).unwrap_or("");
             if url.starts_with("http") && !url.starts_with("devtools://") {
-                return Ok(page.clone());
+                selected = target.get("id").and_then(Value::as_str).map(str::to_string);
+                break;
             }
         }
     }
-    if let Some(page) = pages.first() {
-        return Ok(page.clone());
+    if let Some(selected_id) = selected {
+        for target in &targets {
+            let id = target.get("id").and_then(Value::as_str).unwrap_or("");
+            let url = target.get("url").and_then(Value::as_str).unwrap_or("");
+            if !id.is_empty() && id != selected_id && url.contains("max.ru") {
+                let _ = client.get(format!("{HIDDEN_CDP_URL}/json/close/{id}")).send().await;
+            }
+        }
+        return session.browser.get_page(TargetId::new(selected_id)).await.map_err(|_| "не удалось подключиться к MAX-странице.".to_string());
+    }
+    if let Some(page) = session.browser.pages().await.ok().and_then(|pages| pages.into_iter().next()) {
+        return Ok(page);
     }
     session
         .browser
@@ -473,6 +497,9 @@ async fn resolve_page(session: &BrowserSession) -> Result<Page, String> {
 /// Навигация на web.max.ru, если вкладка пустая или это принудительно.
 async fn ensure_navigated(page: &Page, force: bool) -> Result<(), String> {
     let current = page.url().await.ok().flatten().unwrap_or_default();
+    if current.starts_with(MAX_URL) {
+        return Ok(());
+    }
     if force || current.is_empty() || current == "about:blank" || !current.starts_with("http") {
         page.goto(MAX_URL)
             .await

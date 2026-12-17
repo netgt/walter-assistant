@@ -4,6 +4,14 @@
 
 ## Статус
 
+v0.32.9 — MAX Web resource lifecycle:
+
+- `resolve_page` использует CDP `/json/list` + `get_page(target_id)` вместо нестабильного `Browser::pages()`, поэтому polling не создаёт новые страницы;
+- дубликаты MAX закрываются через `/json/close/{id}`; `ensure_navigated` не перезагружает уже открытый MAX;
+- `StreamHandle::Drop` завершает background tools при смерти backend, чтобы не оставались старые `walter-tool-max-web`;
+- ранее: 57→92 targets при polling; после 3 повторных max_status: 6 targets (page=1, browser_ui=1, service_worker=1, worker=4);
+- Release core/tools/cli/SHA256.
+
 v0.32.8:
 
 - remote execution запускает `run_query_on_daemon(shared=true)`, поэтому live Delta/Reasoning/Reply доходят до GTK subscribers;
