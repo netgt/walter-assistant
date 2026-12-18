@@ -183,10 +183,10 @@ mod tests {
     #[test]
     fn hides_credit_and_shows_purchase() {
         let rules = bank_rules();
-        let credit = LocalEventClassifier::evaluate("Вам предварительно одобрен кредит до 100 ₽", "Яндекс", &rules);
+        let credit = LocalEventClassifier::evaluate("Вам предварительно одобрен кредит", "Яндекс", &rules);
         assert!(credit.hide);
         assert!(credit.label.contains("кредит"));
-        let purchase = LocalEventClassifier::evaluate("Покупка 100 ₽ MAGNIT", "Яндекс", &rules);
+        let purchase = LocalEventClassifier::evaluate("Покупка в магазине MAGNIT", "Яндекс", &rules);
         assert!(!purchase.hide);
     }
 

@@ -46,6 +46,17 @@ object ModelSettings {
         if (!container.has("content") || container.isNull("content")) ""
         else container.optString("content", "")
 
+    /** reasoning_content/reasoning/thinking: игнорирует JSON null и пустые чанки. */
+    fun reasoningText(container: JSONObject?): String {
+        if (container == null) return ""
+        for (key in listOf("reasoning_content", "reasoning", "thinking")) {
+            if (!container.has(key) || container.isNull(key)) continue
+            val text = container.optString(key, "")
+            if (text.isNotBlank() && text.trim() != "null") return text
+        }
+        return ""
+    }
+
     /** Стандартный ответ OpenAI-совместимого /models: {"data":[{"id":"..."}]}. */
     fun parseModels(raw: String): List<String> {
         val data = JSONObject(raw).optJSONArray("data") ?: return emptyList()

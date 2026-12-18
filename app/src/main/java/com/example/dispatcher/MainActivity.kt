@@ -3561,8 +3561,7 @@ $mem
                                 val obj = JSONObject(payload)
                                 val deltaObject = obj.optJSONArray("choices")?.optJSONObject(0)
                                     ?.optJSONObject("delta")
-                                val reasoning = listOf("reasoning_content", "reasoning", "thinking")
-                                    .firstNotNullOfOrNull { key -> deltaObject?.optString(key)?.takeIf { it.isNotBlank() } }.orEmpty()
+                                val reasoning = ModelSettings.reasoningText(deltaObject)
                                 if (reasoning.isNotEmpty()) {
                                     markFirstToken()
                                     reasoningBuf.append(reasoning)
@@ -4917,29 +4916,33 @@ $mem
         .getString(Prefs.KEY_GEO_URL, "https://geocode-maps.yandex.ru/v1/") ?: "https://geocode-maps.yandex.ru/v1/"
 
     /** Координаты адреса (широта, долгота) через геокодер; null — не найдено/ошибка. */
-    private fun geocodeCoords(addr: String, key: String): Pair<Double, Double>? {
-        val url = YandexMaps.buildGeocodeUrl(geoApiUrl(), key, addr, reverse = false, results = 1)
-        val body = client.newCall(Request.Builder().url(url).build()).execute().use { it.body?.string() ?: "" }
-        val root = org.json.JSONObject(body)
-        val pos = root.optJSONObject("response")
-            ?.optJSONObject("GeoObjectCollection")
-            ?.optJSONArray("featureMember")
-            ?.optJSONObject(0)
-            ?.optJSONObject("GeoObject")
-            ?.optJSONObject("Point")
-            ?.optString("pos")
-        val parts = pos?.split(" ") ?: return null
-        if (parts.size < 2) return null
-        val lon = parts[0].toDoubleOrNull() ?: return null
-        val lat = parts[1].toDoubleOrNull() ?: return null
-        return lat to lon
-    }
+    private suspend fun geocodeCoords(addr: String, key: String): Pair<Double, Double>? =
+        withContext(Dispatchers.IO) {
+            val url = YandexMaps.buildGeocodeUrl(geoApiUrl(), key, addr, reverse = false, results = 1)
+            client.newCall(Request.Builder().url(url).build()).execute().use { r ->
+                if (!r.isSuccessful) return@use null
+                val body = r.body?.string() ?: ""
+                val root = org.json.JSONObject(body)
+                val pos = root.optJSONObject("response")
+                    ?.optJSONObject("GeoObjectCollection")
+                    ?.optJSONArray("featureMember")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("GeoObject")
+                    ?.optJSONObject("Point")
+                    ?.optString("pos")
+                val parts = pos?.split(" ") ?: return@use null
+                if (parts.size < 2) return@use null
+                val lon = parts[0].toDoubleOrNull() ?: return@use null
+                val lat = parts[1].toDoubleOrNull() ?: return@use null
+                lat to lon
+            }
+        }
 
-    private fun geocodeData(q: String): String {
-        if (q.isBlank()) return "Не указан адрес (query)."
+    private suspend fun geocodeData(q: String): String = withContext(Dispatchers.IO) {
+        if (q.isBlank()) return@withContext "Не указан адрес (query)."
         val key = geoApiKey()
-        if (key.isBlank()) return "Нет ключа геокодера: скажи пользователю выполнить команду «настрой карты»."
-        return try {
+        if (key.isBlank()) return@withContext "Нет ключа геокодера: скажи пользователю выполнить команду «настрой карты»."
+        try {
             val url = YandexMaps.buildGeocodeUrl(geoApiUrl(), key, q, reverse = false)
             val req = Request.Builder().url(url).build()
             client.newCall(req).execute().use { r ->
@@ -4949,11 +4952,12 @@ $mem
                 } else YandexMaps.formatGeocode(body, q)
             }
         } catch (e: Exception) {
-            "Не удалось выполнить геокодинг: ${e.message}"
+            "Не удалось выполнить геокодинг: ${e.message ?: e.javaClass.simpleName}"
         }
     }
 
-    private fun routeInfoData(from: String, to: String, q: String): String {
+    private suspend fun routeInfoData(from: String, to: String, q: String): String =
+        withContext(Dispatchers.IO) {
         var fromA = from.trim()
         var toA = to.trim()
         if ((fromA.isBlank() || toA.isBlank()) && q.contains("|")) {
@@ -4961,38 +4965,42 @@ $mem
             if (fromA.isBlank()) fromA = parts[0].trim()
             if (toA.isBlank()) toA = parts[1].trim()
         }
-        if (fromA.isBlank() || toA.isBlank()) return "Нужны обе точки маршрута: from и to (или query «откуда | куда»)."
+        if (fromA.isBlank() || toA.isBlank()) return@withContext "Нужны обе точки маршрута: from и to (или query «откуда | куда»)."
         val key = yandexApiKey()
-        if (key.isBlank()) return "Нет ключа Яндекс API: скажи пользователю выполнить команду «настрой поиск». Маршрутизация — платный сервис; бесплатно работает distance (расстояние по прямой)."
-        return try {
-            val c1 = geocodeCoords(fromA, key) ?: return "Не нашёл точку «$fromA» на карте."
-            val c2 = geocodeCoords(toA, key) ?: return "Не нашёл точку «$toA» на карте."
+        if (key.isBlank()) return@withContext "Нет ключа Яндекс API: скажи пользователю выполнить команду «настрой поиск». Маршрутизация — платный сервис; бесплатно работает distance (расстояние по прямой)."
+        try {
+            val c1 = geocodeCoords(fromA, key) ?: return@withContext "Не нашёл точку «$fromA» на карте."
+            val c2 = geocodeCoords(toA, key) ?: return@withContext "Не нашёл точку «$toA» на карте."
             val url = "https://api.routing.yandex.net/v2/route?apikey=$key&waypoints=${c1.second},${c1.first}|${c2.second},${c2.first}&mode=driving"
             val body = client.newCall(Request.Builder().url(url).build()).execute().use { it.body?.string() ?: "" }
             "Маршрут: $fromA → $toA\n" + YandexMaps.formatRoute(body)
         } catch (e: Exception) {
-            "Не удалось построить маршрут: ${e.message}"
+            "Не удалось построить маршрут: ${e.message ?: e.javaClass.simpleName}"
         }
-    }
+        }
 
-    private fun reverseGeocodeData(q: String): String {
-        if (q.isBlank()) return "Не указаны координаты (query — широта,долгота)."
+    private suspend fun reverseGeocodeData(q: String): String = withContext(Dispatchers.IO) {
+        if (q.isBlank()) return@withContext "Не указаны координаты (query — широта,долгота)."
         val c = YandexMaps.parseCoords(q)
-            ?: return "Не понял координаты «$q» (формат: широта,долгота)."
+            ?: return@withContext "Не понял координаты «$q» (формат: широта,долгота)."
         val key = geoApiKey()
-        if (key.isBlank()) return "Нет ключа геокодера: скажи пользователю выполнить команду «настрой карты»."
-        return try {
+        if (key.isBlank()) return@withContext "Нет ключа геокодера: скажи пользователю выполнить команду «настрой карты»."
+        try {
             val url = YandexMaps.buildGeocodeUrl(geoApiUrl(), key, "${c.first},${c.second}", reverse = true)
-            val body = client.newCall(Request.Builder().url(url).build()).execute().use { it.body?.string() ?: "" }
-            val addr = YandexMaps.formatReverse(body)
-            if (addr.isBlank()) "По координатам ${c.first}, ${c.second} ничего не найдено."
-            else "Координаты ${c.first}, ${c.second} — это: $addr"
+            client.newCall(Request.Builder().url(url).build()).execute().use { r ->
+                val body = r.body?.string() ?: ""
+                if (!r.isSuccessful) return@withContext "Геокодер вернул ошибку HTTP ${r.code}: " + body.take(200)
+                val addr = YandexMaps.formatReverse(body)
+                if (addr.isBlank()) "По координатам ${c.first}, ${c.second} ничего не найдено."
+                else "Координаты ${c.first}, ${c.second} — это: $addr"
+            }
         } catch (e: Exception) {
-            "Не удалось выполнить обратный геокодинг: ${e.message}"
+            "Не удалось выполнить обратный геокодинг: ${e.message ?: e.javaClass.simpleName}"
         }
     }
 
-    private fun distanceData(from: String, to: String, q: String): String {
+    private suspend fun distanceData(from: String, to: String, q: String): String =
+        withContext(Dispatchers.IO) {
         var fromA = from.trim()
         var toA = to.trim()
         if ((fromA.isBlank() || toA.isBlank()) && q.contains("|")) {
@@ -5000,12 +5008,12 @@ $mem
             if (fromA.isBlank()) fromA = parts[0].trim()
             if (toA.isBlank()) toA = parts[1].trim()
         }
-        if (fromA.isBlank() || toA.isBlank()) return "Нужны две точки: from и to (или query «откуда | куда»)."
+        if (fromA.isBlank() || toA.isBlank()) return@withContext "Нужны две точки: from и to (или query «откуда | куда»)."
         val key = geoApiKey()
-        if (key.isBlank()) return "Нет ключа геокодера: скажи пользователю выполнить команду «настрой карты»."
-        return try {
-            val c1 = geocodeCoords(fromA, key) ?: return "Не нашёл точку «$fromA» на карте."
-            val c2 = geocodeCoords(toA, key) ?: return "Не нашёл точку «$toA» на карте."
+        if (key.isBlank()) return@withContext "Нет ключа геокодера: скажи пользователю выполнить команду «настрой карты»."
+        try {
+            val c1 = geocodeCoords(fromA, key) ?: return@withContext "Не нашёл точку «$fromA» на карте."
+            val c2 = geocodeCoords(toA, key) ?: return@withContext "Не нашёл точку «$toA» на карте."
             val km = YandexMaps.haversineKm(c1.first, c1.second, c2.first, c2.second)
             val br = YandexMaps.bearingDeg(c1.first, c1.second, c2.first, c2.second)
             val kmS = String.format(java.util.Locale.US, "%.1f", km)
@@ -5014,37 +5022,41 @@ $mem
                 "• направление: ${YandexMaps.compassPoint(br)} ($brS°)\n" +
                 "• координаты: [${c1.first}, ${c1.second}] → [${c2.first}, ${c2.second}]"
         } catch (e: Exception) {
-            "Не удалось посчитать расстояние: ${e.message}"
+            "Не удалось посчитать расстояние: ${e.message ?: e.javaClass.simpleName}"
         }
-    }
+        }
 
-    private fun locationData(): String {
+    private suspend fun locationData(): String = withContext(Dispatchers.IO) {
         val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!fine && !coarse) return "Нет доступа к местоположению: разреши в «+» → «Настройки» (право «Местоположение»)."
+        if (!fine && !coarse) return@withContext "Нет доступа к местоположению: разреши в «+» → «Настройки» (право «Местоположение»)."
         val lm = getSystemService(android.content.Context.LOCATION_SERVICE) as? android.location.LocationManager
-            ?: return "Служба местоположения недоступна."
+            ?: return@withContext "Служба местоположения недоступна."
         val loc = listOf(
             android.location.LocationManager.GPS_PROVIDER,
             android.location.LocationManager.NETWORK_PROVIDER,
             android.location.LocationManager.PASSIVE_PROVIDER
         ).mapNotNull { p -> runCatching { lm.getLastKnownLocation(p) }.getOrNull() }
             .maxByOrNull { it.time }
-        if (loc == null) return "Не удалось определить местоположение (включи геолокацию и подожди, пока телефон её определит)."
+        if (loc == null) return@withContext "Не удалось определить местоположение (включи геолокацию и подожди, пока телефон её определит)."
         val acc = if (loc.hasAccuracy()) "±${loc.accuracy.toInt()} м" else "точность неизвестна"
         val df = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
         val base = "Текущее местоположение: ${loc.latitude}, ${loc.longitude} ($acc, определено ${df.format(Date(loc.time))})"
         val key = geoApiKey()
-        if (key.isBlank()) return base
+        if (key.isBlank()) return@withContext base
         val addr = runCatching { reverseAddress(loc.latitude, loc.longitude, key) }.getOrNull()
-        return if (addr.isNullOrBlank()) base else "$base\nАдрес: $addr"
+        if (addr.isNullOrBlank()) base else "$base\nАдрес: $addr"
     }
 
-    private fun reverseAddress(lat: Double, lon: Double, key: String): String {
-        val url = YandexMaps.buildGeocodeUrl(geoApiUrl(), key, "$lat,$lon", reverse = true)
-        val body = client.newCall(Request.Builder().url(url).build()).execute().use { it.body?.string() ?: "" }
-        return YandexMaps.formatReverse(body)
-    }
+    private suspend fun reverseAddress(lat: Double, lon: Double, key: String): String =
+        withContext(Dispatchers.IO) {
+            val url = YandexMaps.buildGeocodeUrl(geoApiUrl(), key, "$lat,$lon", reverse = true)
+            client.newCall(Request.Builder().url(url).build()).execute().use { r ->
+                if (!r.isSuccessful) return@withContext ""
+                val body = r.body?.string() ?: ""
+                YandexMaps.formatReverse(body)
+            }
+        }
 
     private suspend fun readFilesData(onFiles: (List<FileRef>) -> Unit): String {
         if (!FileStore.hasAllFilesAccess()) return ALL_FILES_HINT

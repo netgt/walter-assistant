@@ -52,6 +52,16 @@ class ModelSettingsTest {
     }
 
     @Test
+    fun nullReasoningIsEmptyNotLiteralNull() {
+        assertEquals("", ModelSettings.reasoningText(null))
+        assertEquals("", ModelSettings.reasoningText(org.json.JSONObject("{\"reasoning_content\":null}")))
+        assertEquals("", ModelSettings.reasoningText(org.json.JSONObject("{\"reasoning\":null,\"thinking\":null}")))
+        assertEquals("", ModelSettings.reasoningText(org.json.JSONObject("{\"reasoning_content\":\"null\"}")))
+        assertEquals("мысль", ModelSettings.reasoningText(org.json.JSONObject("{\"reasoning_content\":\"мысль\"}")))
+        assertEquals("мысль", ModelSettings.reasoningText(org.json.JSONObject("{\"reasoning_content\":null,\"reasoning\":\"мысль\"}")))
+    }
+
+    @Test
     fun defaultOmitsReasoningAndOtherLevelsAreExplicit() {
         ModelSettings.EFFORT_LEVELS.filter { it != ModelSettings.DEFAULT_EFFORT }.forEach { level ->
             val body = ModelSettings.withReasoningEffort(org.json.JSONObject(), level)

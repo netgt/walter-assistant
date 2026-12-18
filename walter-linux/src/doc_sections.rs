@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn splits_by_headings_and_pages() {
-        let text = "Вводная часть.\n## Страница 1\n1. Общие положения\nПервый пункт.\n## Страница 2\n2. Оплата\nСтоимость 100 рублей.";
+        let text = "Вводная часть.\n## Страница 1\n1. Общие положения\nПервый пункт.\n## Страница 2\n2. Оплата\nСтоимость указана в договоре.";
         let sections = split_sections(text, 12_000);
         assert_eq!(sections.len(), 3);
         assert_eq!(sections[1].title, "1. Общие положения");
@@ -447,8 +447,8 @@ mod tests {
 
     #[test]
     fn diff_detects_changed_added_removed() {
-        let old_text = "1. Общие\nОдинаковый текст.\n2. Оплата\nСтоимость 100 рублей.\n3. Удалённый\nЭтого больше нет.";
-        let new_text = "1. Общие\nОдинаковый текст.\n2. Оплата\nСтоимость 100 рублей.\n4. Новый\nДобавленное условие.";
+        let old_text = "1. Общие\nОдинаковый текст.\n2. Оплата\nСтоимость указана в договоре.\n3. Удалённый\nЭтого больше нет.";
+        let new_text = "1. Общие\nОдинаковый текст.\n2. Оплата\nСтоимость уточняется в договоре.\n4. Новый\nДобавленное условие.";
         let (changes, unchanged, _, _) = compare_documents(old_text, new_text);
         assert!(changes.iter().any(|c| c.kind == DiffKind::Changed));
         assert!(changes.iter().any(|c| c.kind == DiffKind::Added));
