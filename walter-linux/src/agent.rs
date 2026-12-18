@@ -157,9 +157,9 @@ impl Agent {
                 }
                 Err(message) if retryable_model_transport_error(&message) && network_retries < 2 => {
                     network_retries += 1;
-                    status(format!(
-                        "Поток модели прерван ({}). Повторяю запрос {network_retries}/2 без потери контекста.",
-                        transport_error_reason(&message)
+                    status(transport_retry_status(
+                        &transport_error_reason(&message),
+                        network_retries,
                     ));
                     tokio::time::sleep(Duration::from_millis(500 * network_retries as u64)).await;
                     continue 'steps;
@@ -173,7 +173,9 @@ impl Agent {
                     return Err("модель несколько раз нарушила JSON-схему; выполненные действия и прочитанные данные сохранены. Можно продолжить запрос.".to_string());
                 }
                 self.msgs.push(json!({"role":"user","content":format!("Ошибка схемы ответа (автоматическое восстановление {schema_repairs}/2). Промежуточные комментарии запрещены. Верни СЕЙЧАС ровно один валидный JSON IntendedAction. Продолжи текущую задачу с последнего результата инструмента; не повторяй уже выполненные действия. Для финального ответа используй {{\"action\":\"chat\",\"reply\":\"...\"}}.")}));
-                status("Исправляю формат ответа модели".to_string());
+                status(format!(
+                    "Исправляю JSON-формат ответа модели (попытка {schema_repairs}/2)."
+                ));
                 continue;
             };
             schema_repairs = 0;
@@ -530,6 +532,12 @@ fn parse_rename_query(query: &str) -> Result<(String, String), String> {
     Ok((old.trim().to_string(), new.trim().to_string()))
 }
 
+fn transport_retry_status(reason: &str, attempt: u8) -> String {
+    format!(
+        "Ответ модели не завершён ({reason}). Повторяю запрос {attempt}/2; контекст и выполненные шаги сохранены, незавершённый фрагмент отброшен."
+    )
+}
+
 fn transport_error_reason(message: &str) -> &'static str {
     let text = message.to_lowercase();
     if text.contains("error decoding response body") {
@@ -759,5 +767,10 @@ mod tests {
         assert!(!retryable_model_transport_error("HTTP 401: unauthorized"));
         assert_eq!(transport_error_reason("поток: error decoding response body"), "соединение оборвалось при чтении ответа");
         assert_eq!(transport_error_reason("поток: connection reset"), "соединение сброшено");
+        let status = transport_retry_status("модель завершила пустой поток", 1);
+        assert!(status.contains("не завершён"));
+        assert!(status.contains("1/2"));
+        assert!(status.contains("контекст и выполненные шаги сохранены"));
+        assert!(status.contains("фрагмент отброшен"));
     }
 }

@@ -799,8 +799,13 @@ fn run_query_on_daemon(
             let snapshot_for_steps = snapshot_for_steps.clone();
             let workspace_for_steps = workspace_for_steps.clone();
             move |text: String| {
-                if text == "step" || text.starts_with("tool:") {
-                    let title = text.strip_prefix("tool:").map(|action| crate::tools::tool_label(action)).unwrap_or("Думаю");
+                let recovery_status = text.starts_with("Ответ модели не завершён") || text.starts_with("Исправляю JSON-формат");
+                if text == "step" || text.starts_with("tool:") || recovery_status {
+                    let title = if recovery_status {
+                        "Восстановление ответа"
+                    } else {
+                        text.strip_prefix("tool:").map(|action| crate::tools::tool_label(action)).unwrap_or("Думаю")
+                    };
                     live_history.lock().unwrap_or_else(|e| e.into_inner()).entries.push(crate::history::Entry {
                         role: "step".to_string(),
                         content: title.to_string(),
@@ -815,7 +820,7 @@ fn run_query_on_daemon(
                         workspace_explicit_for_steps,
                     );
                 }
-                if text.starts_with("Поток модели прерван") {
+                if recovery_status {
                     eprintln!("walterd: {conversation}: {text}");
                 }
                 let _ = send_live_scoped(&writer, &clients, shared, &conversation, UiEvent::Status(text));

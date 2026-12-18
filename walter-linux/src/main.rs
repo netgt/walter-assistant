@@ -699,6 +699,10 @@ fn build_ui(app: &Application, open_url: Option<String>, open_doc: Option<String
                         scroll = true;
                     } else if text == "step" {
                         stream_raw_ui.borrow_mut().clear();
+                    } else if text.starts_with("Ответ модели не завершён") || text.starts_with("Исправляю JSON-формат") {
+                        chat_ui.status_bubble(&text);
+                        chat_ui.step_wait("Восстановление ответа");
+                        scroll = true;
                     } else if !text.is_empty() {
                         chat_ui.status_bubble(&text);
                         scroll = true;
