@@ -4,6 +4,15 @@
 
 ## Статус
 
+v0.32.13:
+
+- установлено фактическое поведение Flash: итоговый JSON попал в `reasoning_content`, а `content` остался пустым;
+- `deepseek.rs` восстанавливает строгий валидный action только из конца reasoning при пустом content и только если action входит в CORE_ACTIONS;
+- `{"reply":"..."}` без `action` трактуется как финальный `chat`;
+- при настоящем пустом потоке ошибка диагностирует объём reasoning, `finish_reason` и наличие `tool_calls`;
+- API-проверка: `deepseek-flash`, 0.73 с, `finish=stop`;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.32.12:
 
 - адаптация к DeepSeek Flash: поддерживаются native function-call `name`/`arguments`, вложенный `function`, `<tool_call>`/`<function_call>`, строковые arguments и регистр `Chat`;

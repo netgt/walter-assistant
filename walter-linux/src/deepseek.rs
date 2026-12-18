@@ -82,6 +82,9 @@ pub async fn stream_chat_with_effort(
         return Err(format!("HTTP {status}: {}", text.chars().take(300).collect::<String>()));
     }
     let mut full = String::new();
+    let mut reasoning_full = String::new();
+    let mut finish_reason: Option<String> = None;
+    let mut saw_tool_calls = false;
     let mut stream = resp.bytes_stream();
     // SSE разбираем по байтам: UTF-8 символ может быть разрезан между чанками.
     let mut buffer = Vec::<u8>::new();
@@ -102,6 +105,7 @@ pub async fn stream_chat_with_effort(
                 if let Ok(obj) = serde_json::from_str::<serde_json::Value>(payload) {
                     if let Some(reasoning) = obj["choices"][0]["delta"]["reasoning_content"].as_str() {
                         if !reasoning.is_empty() {
+                            reasoning_full.push_str(reasoning);
                             on_reasoning(reasoning.to_string());
                         }
                     }
@@ -109,14 +113,52 @@ pub async fn stream_chat_with_effort(
                         full.push_str(delta);
                         on_delta(delta.to_string());
                     }
+                    if obj["choices"][0]["delta"]["tool_calls"].is_array() {
+                        saw_tool_calls = true;
+                    }
+                    if let Some(reason) = obj["choices"][0]["finish_reason"].as_str() {
+                        finish_reason = Some(reason.to_string());
+                    }
                 }
             }
         }
     }
     if full.is_empty() {
-        return Err("модель вернула пустой поток".to_string());
+        if let Some(recovered) = recover_action_from_reasoning(&reasoning_full) {
+            eprintln!("walterd: Flash вернул действие в reasoning при пустом content; действие восстановлено без повтора запроса");
+            return Ok(recovered);
+        }
+        let finish = finish_reason.as_deref().unwrap_or("не указан");
+        let tools = if saw_tool_calls { ", tool_calls были" } else { "" };
+        return Err(format!(
+            "модель вернула пустой поток (reasoning {} символов, finish={finish}{tools})",
+            reasoning_full.chars().count()
+        ));
     }
     Ok(full)
+}
+
+/// Flash иногда завершает ответ, записав готовый IntendedAction в reasoning_content,
+/// а content оставляя пустым. Используем его только если это валидный строгий JSON
+/// в самом конце reasoning и действие входит в CORE_ACTIONS.
+fn recover_action_from_reasoning(reasoning: &str) -> Option<String> {
+    let text = reasoning.trim_end();
+    if !text.ends_with('}') {
+        return None;
+    }
+    let position = text.rfind("\"action\"")?;
+    let mut candidate = String::from("{");
+    candidate.push_str(&text[position..]);
+    serde_json::from_str::<serde_json::Value>(&candidate).ok()?;
+    let action = crate::schema::parse_action(&candidate)?;
+    if action.action.is_empty()
+        || !crate::tools::core_action_names()
+            .iter()
+            .any(|name| name == &action.action)
+    {
+        return None;
+    }
+    Some(candidate)
 }
 
 fn apply_reasoning_effort(body: &mut serde_json::Value, effort: &str) {
@@ -173,6 +215,23 @@ mod tests {
         assert_eq!(full, "{\"action\":\"chat\"}");
         assert_eq!(&*deltas.lock().unwrap(), "{\"action\":\"chat\"}");
         assert_eq!(&*reasoning.lock().unwrap(), "Сначала подумаю");
+    }
+
+    #[test]
+    fn recovers_action_written_to_reasoning_when_content_is_empty() {
+        let reasoning = "Все тесты прошли: 200 везде.\",\"action\":\"chat\",\"reply\":\"Готово\"}";
+        let recovered = recover_action_from_reasoning(reasoning).expect("action should be recovered");
+        let action = crate::schema::parse_action(&recovered).unwrap();
+        assert_eq!(action.action, "chat");
+        assert_eq!(action.reply, "Готово");
+    }
+
+    #[test]
+    fn does_not_execute_action_examples_from_middle_of_reasoning() {
+        let reasoning = "Пример {\"action\":\"chat\",\"reply\":\"x\"} разобран. Осталось подумать";
+        assert!(recover_action_from_reasoning(reasoning).is_none());
+        let unknown = "Итог: {\"action\":\"unknown_tool\",\"reply\":\"x\"}";
+        assert!(recover_action_from_reasoning(unknown).is_none());
     }
 
     #[test]

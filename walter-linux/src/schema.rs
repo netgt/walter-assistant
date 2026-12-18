@@ -163,6 +163,13 @@ pub fn parse_action(content: &str) -> Option<IntendedAction> {
         if let Some(action) = root.as_object().and_then(|obj| obj.get("action")).and_then(Value::as_str) {
             return Some(action_from_fields(root.as_object()?, action.to_lowercase()));
         }
+        // Flash иногда присылает финальный JSON без поля action: {"reply":"..."}.
+        // Это однозначный финальный ответ, поэтому трактуем его как chat.
+        if let Some(object) = root.as_object() {
+            if let Some(reply) = object.get("reply").and_then(Value::as_str) {
+                return Some(action_from_fields(object, "chat".to_string()));
+            }
+        }
         if let Some(action) = action_from_native_call(&root) {
             return Some(action);
         }
@@ -303,6 +310,13 @@ PY</parameter>
 
         let action = parse_action(r#"{"action":"Chat","reply":"Ответ"}"#).unwrap();
         assert_eq!(action.action, "chat");
+    }
+
+    #[test]
+    fn treats_reply_without_action_as_final_chat() {
+        let action = parse_action(r#"{"reply":"Готово, всё проверено."}"#).unwrap();
+        assert_eq!(action.action, "chat");
+        assert_eq!(action.reply, "Готово, всё проверено.");
     }
 
     #[test]
