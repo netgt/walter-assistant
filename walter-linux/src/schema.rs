@@ -66,6 +66,89 @@ fn parse_xml_tool_call(content: &str) -> Option<IntendedAction> {
     })
 }
 
+/// Собирает IntendedAction из плоского объекта аргументов.
+fn action_from_fields(fields: &serde_json::Map<String, Value>, action: String) -> IntendedAction {
+    let s = |key: &str| -> String {
+        fields
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
+    IntendedAction {
+        action,
+        app: s("app"),
+        title: s("title"),
+        when_: s("when"),
+        address: s("address"),
+        reply: s("reply"),
+        query: s("query"),
+        path: s("path"),
+        new: s("new"),
+        from: s("from"),
+        to: s("to"),
+    }
+}
+
+/// Аргументы native function-call: объект либо JSON-строка с объектом.
+fn function_arguments(value: Option<&Value>) -> Option<serde_json::Map<String, Value>> {
+    match value? {
+        Value::Object(map) => Some(map.clone()),
+        Value::String(raw) => serde_json::from_str::<Value>(raw)
+            .ok()?
+            .as_object()
+            .cloned(),
+        _ => None,
+    }
+}
+
+/// Flash иногда использует native-style `{"name":"shell_run","arguments":{...}}`
+/// или вложенный `{"function":{...}}`. Это тот же IntendedAction, только с другим
+/// конвертом; имена действий всё равно проверяются обычным CORE_ACTIONS.
+fn action_from_native_call(root: &Value) -> Option<IntendedAction> {
+    let object = root.as_object()?;
+    if let Some(calls) = object.get("tool_calls").and_then(Value::as_array) {
+        return calls.first().and_then(action_from_native_call);
+    }
+    let function = object.get("function").and_then(Value::as_object).unwrap_or(object);
+    let name = function
+        .get("name")
+        .or_else(|| object.get("tool"))
+        .and_then(Value::as_str)?
+        .trim()
+        .to_lowercase();
+    if name.is_empty() {
+        return None;
+    }
+    let arguments = function
+        .get("arguments")
+        .or_else(|| function.get("parameters"))
+        .or_else(|| object.get("arguments"))
+        .or_else(|| object.get("parameters"));
+    let fields = function_arguments(arguments).unwrap_or_default();
+    Some(action_from_fields(&fields, name))
+}
+
+/// JSON-конверт function call внутри `<tool_call>` / `<function_call>`.
+fn parse_native_tag(content: &str) -> Option<IntendedAction> {
+    for tag in ["tool_call", "function_call"] {
+        let pattern = format!(r#"(?s)<{tag}[^>]*>(.*?)</{tag}>"#);
+        let regex = Regex::new(&pattern).ok()?;
+        let Some(captures) = regex.captures(content) else {
+            continue;
+        };
+        let body = captures.get(1)?.as_str().trim();
+        let body = body.strip_prefix("```json").or_else(|| body.strip_prefix("```")).unwrap_or(body);
+        let body = body.strip_suffix("```").unwrap_or(body).trim();
+        if let Ok(root) = serde_json::from_str::<Value>(body) {
+            if let Some(action) = action_from_native_call(&root) {
+                return Some(action);
+            }
+        }
+    }
+    None
+}
+
 /// Разбор действия: строгий JSON, XML tool_calls (DeepSeek XML fallback), затем ремонт регулярками.
 pub fn parse_action(content: &str) -> Option<IntendedAction> {
     if content.contains("<tool_calls") && content.contains("<invoke") {
@@ -73,27 +156,22 @@ pub fn parse_action(content: &str) -> Option<IntendedAction> {
             return Some(action);
         }
     }
+    if let Some(action) = parse_native_tag(content) {
+        return Some(action);
+    }
     if let Ok(root) = serde_json::from_str::<Value>(content.trim()) {
-        let obj = root.as_object()?;
-        let s = |key: &str| -> String {
-            obj.get(key)
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .unwrap_or_default()
-        };
-        return Some(IntendedAction {
-            action: s("action"),
-            app: s("app"),
-            title: s("title"),
-            when_: s("when"),
-            address: s("address"),
-            reply: s("reply"),
-            query: s("query"),
-            path: s("path"),
-            new: s("new"),
-            from: s("from"),
-            to: s("to"),
-        });
+        if let Some(action) = root.as_object().and_then(|obj| obj.get("action")).and_then(Value::as_str) {
+            return Some(action_from_fields(root.as_object()?, action.to_lowercase()));
+        }
+        if let Some(action) = action_from_native_call(&root) {
+            return Some(action);
+        }
+        if let Some(array) = root.as_array() {
+            if let Some(action) = array.first().and_then(action_from_native_call) {
+                return Some(action);
+            }
+        }
+        return None;
     }
     let action = Regex::new(ACTION_PATTERN).ok()?.captures(content)?.get(1)?.as_str().to_string();
     let grab = |name: &str| -> String {
@@ -117,6 +195,31 @@ pub fn parse_action(content: &str) -> Option<IntendedAction> {
         from: grab("from"),
         to: grab("to"),
     })
+}
+
+/// Безопасная классификация сбоя схемы для journal и текста автоповтора.
+/// Содержимое ответа модели не логируется и не отправляется наружу.
+pub fn schema_failure_reason(content: &str) -> &'static str {
+    let text = content.trim();
+    if text.is_empty() {
+        return "пустой ответ";
+    }
+    if text.contains("<tool_call") || text.contains("<function_call") {
+        return "нераспознанный native tool call";
+    }
+    if text.contains("\"name\"") && text.contains("\"arguments\"") {
+        return "native call без корректных аргументов";
+    }
+    if !text.contains("\"action\"") {
+        if text.contains("\"reply\"") {
+            return "JSON без поля action";
+        }
+        return "обычный текст вместо JSON-действия";
+    }
+    if text.contains("```") {
+        return "markdown-блок без распознанного JSON-действия";
+    }
+    "JSON вокруг action не распознан"
 }
 
 #[cfg(test)]
@@ -176,5 +279,42 @@ PY</parameter>
         let action = parse_action(raw).unwrap();
         assert_eq!(action.action, "chat");
         assert_eq!(action.reply, "A < B & C");
+    }
+
+    #[test]
+    fn parses_native_function_call_json_and_string_arguments() {
+        let raw = r#"{"name":"shell_run","arguments":{"query":"echo ok"}}"#;
+        let action = parse_action(raw).unwrap();
+        assert_eq!(action.action, "shell_run");
+        assert_eq!(action.query, "echo ok");
+
+        let raw = r#"{"function":{"name":"chat","arguments":"{\"reply\":\"Готово\"}"}}"#;
+        let action = parse_action(raw).unwrap();
+        assert_eq!(action.action, "chat");
+        assert_eq!(action.reply, "Готово");
+    }
+
+    #[test]
+    fn parses_flash_tool_call_tag_and_normalizes_action_case() {
+        let raw = r#"<tool_call>{"name":"Chat","arguments":{"reply":"Ответ"}}</tool_call>"#;
+        let action = parse_action(raw).unwrap();
+        assert_eq!(action.action, "chat");
+        assert_eq!(action.reply, "Ответ");
+
+        let action = parse_action(r#"{"action":"Chat","reply":"Ответ"}"#).unwrap();
+        assert_eq!(action.action, "chat");
+    }
+
+    #[test]
+    fn classifies_schema_failure_without_exposing_content() {
+        assert_eq!(schema_failure_reason("  "), "пустой ответ");
+        let prose = "Готово, всё проверено: секретный текст";
+        let reason = schema_failure_reason(prose);
+        assert_eq!(reason, "обычный текст вместо JSON-действия");
+        assert!(!reason.contains("секретный"));
+        assert_eq!(
+            schema_failure_reason(r#"{"name":"shell_run","arguments":42}"#),
+            "native call без корректных аргументов"
+        );
     }
 }

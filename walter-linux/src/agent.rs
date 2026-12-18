@@ -8,7 +8,7 @@ use crate::conversations::ConversationStore;
 use crate::deepseek;
 use crate::history::{Entry, History};
 use crate::memory::Memory;
-use crate::schema::{IntendedAction, parse_action};
+use crate::schema::{IntendedAction, parse_action, schema_failure_reason};
 use crate::tools::{combined_tools_help, execute_with_workspace};
 
 const MAX_STEPS: usize = 100;
@@ -172,7 +172,12 @@ impl Agent {
                 if schema_repairs > 2 {
                     return Err("модель несколько раз нарушила JSON-схему; выполненные действия и прочитанные данные сохранены. Можно продолжить запрос.".to_string());
                 }
-                self.msgs.push(json!({"role":"user","content":format!("Ошибка схемы ответа (автоматическое восстановление {schema_repairs}/2). Промежуточные комментарии запрещены. Верни СЕЙЧАС ровно один валидный JSON IntendedAction. Продолжи текущую задачу с последнего результата инструмента; не повторяй уже выполненные действия. Для финального ответа используй {{\"action\":\"chat\",\"reply\":\"...\"}}.")}));
+                let reason = schema_failure_reason(&content);
+                eprintln!(
+                    "walterd: {}: JSON schema retry {schema_repairs}/2: {reason}",
+                    self.active_conversation.as_deref().unwrap_or("unknown")
+                );
+                self.msgs.push(json!({"role":"user","content":format!("Ошибка схемы ответа (автоматическое восстановление {schema_repairs}/2): {reason}. Промежуточные комментарии запрещены. Верни СЕЙЧАС ровно один валидный JSON IntendedAction вида {{\"action\":\"...\",\"reply\":null,\"query\":null}}. Продолжи текущую задачу с последнего результата инструмента; не повторяй уже выполненные действия. Для финального ответа используй {{\"action\":\"chat\",\"reply\":\"...\"}}.")}));
                 status(format!(
                     "Исправляю JSON-формат ответа модели (попытка {schema_repairs}/2)."
                 ));

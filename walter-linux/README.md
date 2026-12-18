@@ -4,6 +4,14 @@
 
 ## Статус
 
+v0.32.12:
+
+- адаптация к DeepSeek Flash: поддерживаются native function-call `name`/`arguments`, вложенный `function`, `<tool_call>`/`<function_call>`, строковые arguments и регистр `Chat`;
+- schema repair получает безопасную причину сбоя (обычный текст, JSON без action, native call и т.п.);
+- journal пишет только категорию ошибки без содержимого ответа;
+- добавлены 3 regression test форматов Flash;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.32.11:
 
 - уточнены recovery-статусы: «Ответ модели не завершён (...)» и «Исправляю JSON-формат ответа модели»;
