@@ -181,6 +181,22 @@ fn recover_action_from_reasoning(reasoning: &str) -> Option<String> {
             }
         }
     }
+    // Гибридный DSML без закрывающих тегов, но с валидной командой.
+    for marker in [
+        "<｜｜DSML｜｜ calls>",
+        "<｜｜DSML｜｜calls>",
+        "<｜DSML｜｜ calls>",
+        "<||DSML|| calls>",
+        "<|DSML| calls>",
+    ] {
+        if let Some(position) = text.rfind(marker) {
+            let candidate = &text[position..];
+            if valid(candidate) {
+                return Some(candidate.to_string());
+            }
+            break;
+        }
+    }
     None
 }
 
@@ -253,6 +269,15 @@ mod tests {
     fn recovers_dsml_tool_call_from_end_of_reasoning() {
         let reasoning = "Нужно проверить систему.\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"shell_run\">\n<｜｜DSML｜｜ parameter name=\"query\" string=\"true\">uname -a</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
         let recovered = recover_action_from_reasoning(reasoning).expect("DSML should recover");
+        let action = crate::schema::parse_action(&recovered).unwrap();
+        assert_eq!(action.action, "shell_run");
+        assert_eq!(action.query, "uname -a");
+    }
+
+    #[test]
+    fn recovers_hybrid_dsml_from_reasoning() {
+        let reasoning = "Проверю ещё раз.\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"shell_run\">\n<｜｜DSML｜｜ parameter name=\"query\" string=\"true\">uname -a\",\"path\":null,\"new\":null}";
+        let recovered = recover_action_from_reasoning(reasoning).expect("hybrid DSML should recover");
         let action = crate::schema::parse_action(&recovered).unwrap();
         assert_eq!(action.action, "shell_run");
         assert_eq!(action.query, "uname -a");

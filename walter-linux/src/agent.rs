@@ -8,7 +8,7 @@ use crate::conversations::ConversationStore;
 use crate::deepseek;
 use crate::history::{Entry, History};
 use crate::memory::Memory;
-use crate::schema::{IntendedAction, parse_action, schema_failure_reason};
+use crate::schema::{IntendedAction, action_to_json, parse_action, schema_failure_reason};
 use crate::tools::{combined_tools_help, execute_with_workspace};
 
 const MAX_STEPS: usize = 100;
@@ -179,7 +179,6 @@ impl Agent {
                 }
                 Err(message) => return Err(message),
             };
-            self.msgs.push(json!({"role": "assistant", "content": content}));
             let Some(action) = parse_action(&content) else {
                 schema_repairs += 1;
                 if schema_repairs > 2 {
@@ -196,6 +195,10 @@ impl Agent {
                 ));
                 continue;
             };
+            // В контекст попадает только канонический JSON успешного действия.
+            // Сырой DSML/XML не сохраняем: иначе модель копирует собственную
+            // нестандартную разметку в следующих шагах.
+            self.msgs.push(json!({"role": "assistant", "content": action_to_json(&action)}));
             schema_repairs = 0;
             match action.action.as_str() {
                 "conversation_home" | "conversation_new" | "conversation_load" if self.remote_execution => {
@@ -671,6 +674,67 @@ fn unexpected_provider_sections(reply: &str, report: &str) -> Vec<String> {
         .collect()
 }
 
+fn is_schema_repair_user(message: &Value) -> bool {
+    message.get("role").and_then(Value::as_str) == Some("user")
+        && message
+            .get("content")
+            .and_then(Value::as_str)
+            .map(|text| text.starts_with("Ошибка схемы ответа"))
+            .unwrap_or(false)
+}
+
+fn looks_like_structured_call(content: &str) -> bool {
+    let text = content.trim_start();
+    let strict_json = text.starts_with('{')
+        && serde_json::from_str::<Value>(text).is_ok();
+    strict_json
+        || text.contains("DSML")
+        || text.starts_with("<tool_calls")
+        || text.starts_with("<tool_call>")
+        || text.starts_with("<function_call")
+        || text.starts_with("<invoke")
+}
+
+/// Очищает историю только для запроса к модели:
+/// - убирает пары «сбойный ответ + просьба исправить», чтобы модель не копировала
+///   собственный DSML/JSON-мусор;
+/// - переводит принятые DSML/XML/native вызовы в канонический JSON.
+/// Исходные сообщения на диске не изменяются.
+fn sanitize_model_context(messages: &[Value]) -> Vec<Value> {
+    let mut result = Vec::with_capacity(messages.len());
+    let mut index = 0;
+    while index < messages.len() {
+        let message = &messages[index];
+        if is_schema_repair_user(message) {
+            index += 1;
+            continue;
+        }
+        let role = message.get("role").and_then(Value::as_str);
+        if role == Some("assistant")
+            && messages.get(index + 1).map(is_schema_repair_user).unwrap_or(false)
+        {
+            index += 2;
+            continue;
+        }
+        if role == Some("assistant") {
+            if let Some(content) = message.get("content").and_then(Value::as_str) {
+                if looks_like_structured_call(content) {
+                    if let Some(action) = parse_action(content) {
+                        let mut canonical = message.clone();
+                        canonical["content"] = json!(action_to_json(&action));
+                        result.push(canonical);
+                        index += 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        result.push(message.clone());
+        index += 1;
+    }
+    result
+}
+
 fn message_content_chars(message: &Value) -> usize {
     match message.get("content") {
         Some(Value::String(text)) => text.chars().count(),
@@ -696,6 +760,8 @@ fn trim_messages_with_budget(messages: &[Value], budget: usize, per_message_cap:
     if messages.is_empty() {
         return Vec::new();
     }
+    let sanitized = sanitize_model_context(messages);
+    let messages = sanitized.as_slice();
     let mut head = Vec::new();
     let mut start = 0;
     let mut remaining = budget;
@@ -851,6 +917,30 @@ mod tests {
         assert_eq!(unexpected_provider_sections(bad, report), vec!["duckduckgo — не ответил"]);
         let good = "## Результат\n### 1. Yandex — ответил\n### 2. DeepSeek Basic — ответил\n### Вывод";
         assert!(unexpected_provider_sections(good, report).is_empty());
+    }
+
+    #[test]
+    fn sanitized_context_drops_failed_attempts_and_canonicalizes_dsml() {
+        let bad = "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"shell_run\">\n<｜｜DSML｜｜ parameter name=\"query\">echo bad";
+        let good = "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"shell_run\">\n<｜｜DSML｜｜ parameter name=\"query\">uname -a</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+        let messages = vec![
+            json!({"role":"system","content":"SYSTEM"}),
+            json!({"role":"assistant","content":bad}),
+            json!({"role":"user","content":"Ошибка схемы ответа (автоматическое восстановление 1/2): нераспознанный DSML tool call."}),
+            json!({"role":"assistant","content":good}),
+            json!({"role":"user","content":"ДАННЫЕ (результат инструмента shell_run): Linux"}),
+        ];
+        let sanitized = sanitize_model_context(&messages);
+        assert_eq!(sanitized.len(), 3);
+        assert!(sanitized.iter().all(|message| {
+            !message["content"].as_str().unwrap_or("").contains("Ошибка схемы ответа")
+                && !message["content"].as_str().unwrap_or("").contains("DSML")
+        }));
+        let canonical = sanitized[1]["content"].as_str().unwrap();
+        let action = parse_action(canonical).unwrap();
+        assert_eq!(action.action, "shell_run");
+        assert_eq!(action.query, "uname -a");
+        assert!(canonical.trim_start().starts_with('{'));
     }
 
     #[test]

@@ -35,37 +35,65 @@ fn xml_unescape(raw: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Некоторые DeepSeek-совместимые ответы используют XML вместо IntendedAction JSON.
-/// Поддерживаются только invoke/parameter; выполнение по-прежнему проходит обычный CORE_ACTIONS.
+/// Значение параметра может быть без закрывающего тега, а после него Flash
+/// иногда дописывает JSON-хвост (`","path":null,...`). Отрезаем только хвост.
+fn parameter_value(raw: &str) -> String {
+    let mut value = raw.trim();
+    if let Some(position) = value.find("</parameter>") {
+        value = &value[..position];
+    } else {
+        for close in ["</invoke>", "</tool_calls>", "</calls>"] {
+            if let Some(position) = value.find(close) {
+                value = &value[..position];
+                break;
+            }
+        }
+    }
+    for field in ["path", "new", "from", "to"] {
+        let needle = format!("\",\"{field}\":");
+        if let Some(position) = value.rfind(&needle) {
+            value = &value[..position];
+            break;
+        }
+    }
+    let decoded = xml_unescape(value.trim());
+    if decoded.trim() == "null" { String::new() } else { decoded }
+}
+
+/// Некоторые DeepSeek-совместимые ответы используют XML/DSML вместо IntendedAction
+/// JSON. Параметры разбираются терпимо к незакрытым тегам и JSON-хвосту; имена
+/// действий всё равно проверяются обычным CORE_ACTIONS.
 fn parse_xml_tool_call(content: &str) -> Option<IntendedAction> {
-    let invoke = Regex::new(r#"(?s)<invoke\s+name=[\"']([a-z_]+)[\"'][^>]*>(.*?)</invoke>"#).ok()?;
+    let invoke = Regex::new(r#"(?s)<invoke\s+name=[\"']([a-zA-Z_]+)[\"'][^>]*>(.*)"#).ok()?;
     let captures = invoke.captures(content)?;
-    let action = captures.get(1)?.as_str().to_string();
+    let action = captures.get(1)?.as_str().to_lowercase();
     let body = captures.get(2)?.as_str();
-    let grab = |name: &str| -> String {
-        let pattern = format!(r#"(?s)<parameter\s+name=[\"']{name}[\"'][^>]*>(.*?)</parameter>"#);
-        Regex::new(&pattern)
-            .ok()
-            .and_then(|regex| regex.captures(body))
-            .and_then(|captures| captures.get(1))
-            .map(|value| {
-                let decoded = xml_unescape(value.as_str());
-                if decoded.trim() == "null" { String::new() } else { decoded }
-            })
-            .unwrap_or_default()
-    };
+    let parameter = Regex::new(r#"(?s)<parameter\s+name=[\"']([a-zA-Z_]+)[\"'][^>]*>"#).ok()?;
+    let matches: Vec<_> = parameter.captures_iter(body).collect();
+    let mut fields: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (index, captures) in matches.iter().enumerate() {
+        let name = captures.get(1)?.as_str().to_string();
+        let value_start = captures.get(0)?.end();
+        let value_end = matches
+            .get(index + 1)
+            .and_then(|next| next.get(0))
+            .map(|m| m.start())
+            .unwrap_or(body.len());
+        fields.insert(name, parameter_value(&body[value_start..value_end]));
+    }
+    let s = |name: &str| fields.get(name).cloned().unwrap_or_default();
     Some(IntendedAction {
         action,
-        app: grab("app"),
-        title: grab("title"),
-        when_: grab("when"),
-        address: grab("address"),
-        reply: grab("reply"),
-        query: grab("query"),
-        path: grab("path"),
-        new: grab("new"),
-        from: grab("from"),
-        to: grab("to"),
+        app: s("app"),
+        title: s("title"),
+        when_: s("when"),
+        address: s("address"),
+        reply: s("reply"),
+        query: s("query"),
+        path: s("path"),
+        new: s("new"),
+        from: s("from"),
+        to: s("to"),
     })
 }
 
@@ -212,19 +240,37 @@ pub fn parse_action(content: &str) -> Option<IntendedAction> {
 /// `<｜｜DSML｜｜ invoke name="shell_run">...`. Приводим её к обычному XML,
 /// который разбирает существующий parse_xml_tool_call. Содержимое не меняется.
 fn normalize_dsml(content: &str) -> String {
-    let mut text = content.to_string();
-    for marker in ["<｜｜DSML｜｜", "<｜DSML｜｜", "<||DSML||", "<|DSML|"] {
-        let close = format!("</{}", &marker[1..]);
-        for tag in ["calls", "function_calls", "tool_calls"] {
-            text = text.replace(&format!("{marker} {tag}>"), "<tool_calls>");
-            text = text.replace(&format!("{close} {tag}>"), "</tool_calls>");
+    let opening = Regex::new(r"<\s*[｜|]{1,2}\s*DSML\s*[｜|]{1,2}\s*").unwrap();
+    let closing = Regex::new(r"</\s*[｜|]{1,2}\s*DSML\s*[｜|]{1,2}\s*").unwrap();
+    let normalized = opening.replace_all(content, "<");
+    closing.replace_all(&normalized, "</").to_string()
+}
+
+/// Каноническое представление действия для контекста модели. Любой принятый
+/// формат (DSML/XML/native) превращается в один и тот же JSON, чтобы модель
+/// не копировала собственную нестандартную разметку в следующих шагах.
+pub fn action_to_json(action: &IntendedAction) -> String {
+    let field = |value: &str| -> Value {
+        if value.is_empty() {
+            Value::Null
+        } else {
+            Value::String(value.to_string())
         }
-        for name in ["invoke", "parameter"] {
-            text = text.replace(&format!("{marker} {name} "), &format!("<{name} "));
-            text = text.replace(&format!("{close} {name}>"), &format!("</{name}>"));
-        }
-    }
-    text
+    };
+    serde_json::json!({
+        "action": action.action,
+        "app": field(&action.app),
+        "title": field(&action.title),
+        "when": field(&action.when_),
+        "address": field(&action.address),
+        "reply": field(&action.reply),
+        "query": field(&action.query),
+        "path": field(&action.path),
+        "new": field(&action.new),
+        "from": field(&action.from),
+        "to": field(&action.to),
+    })
+    .to_string()
 }
 
 /// Безопасная классификация сбоя схемы для journal и текста автоповтора.
@@ -352,6 +398,29 @@ uname -a</｜｜DSML｜｜ parameter>
 
         let action = parse_action(r#"{"action":"Chat","reply":"Ответ"}"#).unwrap();
         assert_eq!(action.action, "chat");
+    }
+
+    #[test]
+    fn parses_hybrid_dsml_without_closing_tags_or_with_json_tail() {
+        let raw = r#"
+<｜｜DSML｜｜calls>
+<｜｜DSML｜｜invoke name="shell_run">
+<｜｜DSML｜｜parameter name="app" string="false">null</｜｜DSML｜｜ parameter>
+<｜｜DSML｜｜parameter name="query" string="true">echo 'ok'","path":null,"new":null,"from":null,"to":null}"#;
+        let action = parse_action(raw).expect("hybrid DSML should parse");
+        assert_eq!(action.action, "shell_run");
+        assert_eq!(action.query, "echo 'ok'");
+        assert!(action.app.is_empty());
+    }
+
+    #[test]
+    fn canonical_action_json_round_trips() {
+        let original = parse_action(r#"{"action":"chat","reply":"Готово","query":null}"#).unwrap();
+        let canonical = action_to_json(&original);
+        let parsed = parse_action(&canonical).unwrap();
+        assert_eq!(parsed.action, "chat");
+        assert_eq!(parsed.reply, "Готово");
+        assert!(canonical.starts_with("{\"action\":\"chat\""));
     }
 
     #[test]
