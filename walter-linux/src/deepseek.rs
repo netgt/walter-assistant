@@ -143,22 +143,45 @@ pub async fn stream_chat_with_effort(
 /// в самом конце reasoning и действие входит в CORE_ACTIONS.
 fn recover_action_from_reasoning(reasoning: &str) -> Option<String> {
     let text = reasoning.trim_end();
-    if !text.ends_with('}') {
-        return None;
+    let valid = |candidate: &str| -> bool {
+        let Some(action) = crate::schema::parse_action(candidate) else {
+            return false;
+        };
+        !action.action.is_empty()
+            && crate::tools::core_action_names()
+                .iter()
+                .any(|name| name == &action.action)
+    };
+    if text.ends_with('}') {
+        if let Some(position) = text.rfind('{') {
+            let candidate = &text[position..];
+            if serde_json::from_str::<serde_json::Value>(candidate).is_ok() && valid(candidate) {
+                return Some(candidate.to_string());
+            }
+        }
+        if let Some(position) = text.rfind("\"action\"") {
+            let mut candidate = String::from("{");
+            candidate.push_str(&text[position..]);
+            if serde_json::from_str::<serde_json::Value>(&candidate).is_ok() && valid(&candidate) {
+                return Some(candidate);
+            }
+        }
     }
-    let position = text.rfind("\"action\"")?;
-    let mut candidate = String::from("{");
-    candidate.push_str(&text[position..]);
-    serde_json::from_str::<serde_json::Value>(&candidate).ok()?;
-    let action = crate::schema::parse_action(&candidate)?;
-    if action.action.is_empty()
-        || !crate::tools::core_action_names()
-            .iter()
-            .any(|name| name == &action.action)
-    {
-        return None;
+    for (open, close) in [
+        ("<｜｜DSML｜｜ calls>", "</｜｜DSML｜｜ calls>"),
+        ("<tool_calls>", "</tool_calls>"),
+        ("<tool_call>", "</tool_call>"),
+    ] {
+        if text.ends_with(close) {
+            if let Some(position) = text.rfind(open) {
+                let candidate = &text[position..];
+                if valid(candidate) {
+                    return Some(candidate.to_string());
+                }
+            }
+        }
     }
-    Some(candidate)
+    None
 }
 
 fn apply_reasoning_effort(body: &mut serde_json::Value, effort: &str) {
@@ -224,6 +247,15 @@ mod tests {
         let action = crate::schema::parse_action(&recovered).unwrap();
         assert_eq!(action.action, "chat");
         assert_eq!(action.reply, "Готово");
+    }
+
+    #[test]
+    fn recovers_dsml_tool_call_from_end_of_reasoning() {
+        let reasoning = "Нужно проверить систему.\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"shell_run\">\n<｜｜DSML｜｜ parameter name=\"query\" string=\"true\">uname -a</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+        let recovered = recover_action_from_reasoning(reasoning).expect("DSML should recover");
+        let action = crate::schema::parse_action(&recovered).unwrap();
+        assert_eq!(action.action, "shell_run");
+        assert_eq!(action.query, "uname -a");
     }
 
     #[test]

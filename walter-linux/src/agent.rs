@@ -12,6 +12,11 @@ use crate::schema::{IntendedAction, parse_action, schema_failure_reason};
 use crate::tools::{combined_tools_help, execute_with_workspace};
 
 const MAX_STEPS: usize = 100;
+/// Бюджет символов контекста, отправляемого модели. Полная история остаётся на диске.
+const MODEL_CONTEXT_CHAR_BUDGET: usize = 200_000;
+/// Верхний предел одного сообщения в запросе (защита от гигантского tool-output).
+const MODEL_MESSAGE_CHAR_CAP: usize = 32_000;
+const CONTEXT_TRIM_NOTE: &str = "\n\nСОКРАЩЕНИЕ КОНТЕКСТА: слишком ранние сообщения не включены в запрос. Полная история сохранена; опирайся на последние сообщения и при необходимости перечитай данные инструментами.";
 
 /// Итог шага цикла для UI.
 pub enum Outcome {
@@ -129,7 +134,15 @@ impl Agent {
             let reasoning_clone = reasoning.clone();
             let config = crate::config::Config::load();
             let model = config.model_name.clone();
-            let messages = self.msgs.clone();
+            let messages = trim_messages_for_model(&self.msgs);
+            if messages.len() < self.msgs.len() {
+                eprintln!(
+                    "walterd: {}: context compacted for model: {} -> {} messages",
+                    self.active_conversation.as_deref().unwrap_or("unknown"),
+                    self.msgs.len(),
+                    messages.len()
+                );
+            }
             let request = deepseek::stream_chat_with_effort(
                 &messages,
                 key,
@@ -658,6 +671,80 @@ fn unexpected_provider_sections(reply: &str, report: &str) -> Vec<String> {
         .collect()
 }
 
+fn message_content_chars(message: &Value) -> usize {
+    match message.get("content") {
+        Some(Value::String(text)) => text.chars().count(),
+        Some(other) => other.to_string().chars().count(),
+        None => 0,
+    }
+}
+
+fn truncate_context_message(text: &str, cap: usize) -> String {
+    let count = text.chars().count();
+    if count <= cap {
+        return text.to_string();
+    }
+    let half = cap / 2;
+    let head: String = text.chars().take(half).collect();
+    let tail: String = text.chars().skip(count.saturating_sub(half)).collect();
+    format!("{head}\n\n[... фрагмент сокращён для контекста ...]\n\n{tail}")
+}
+
+/// Оставляет системный промпт и самые свежие сообщения в пределах бюджета.
+/// Исходный `self.msgs` не изменяется: полная история сохраняется на диске.
+fn trim_messages_with_budget(messages: &[Value], budget: usize, per_message_cap: usize) -> Vec<Value> {
+    if messages.is_empty() {
+        return Vec::new();
+    }
+    let mut head = Vec::new();
+    let mut start = 0;
+    let mut remaining = budget;
+    if messages[0].get("role").and_then(Value::as_str) == Some("system") {
+        start = 1;
+        remaining = remaining
+            .saturating_sub(message_content_chars(&messages[0]))
+            .saturating_sub(CONTEXT_TRIM_NOTE.chars().count());
+        head.push(messages[0].clone());
+    } else {
+        remaining = remaining.saturating_sub(CONTEXT_TRIM_NOTE.chars().count());
+    }
+    let mut selected: Vec<Value> = Vec::new();
+    let mut dropped = false;
+    for message in messages[start..].iter().rev() {
+        let mut trimmed = message.clone();
+        if let Some(content) = message.get("content").and_then(Value::as_str) {
+            let reduced = truncate_context_message(content, per_message_cap);
+            if reduced != content {
+                trimmed["content"] = json!(reduced);
+            }
+        }
+        let cost = message_content_chars(&trimmed).saturating_add(32);
+        if cost > remaining {
+            dropped = true;
+            if selected.is_empty() {
+                selected.push(trimmed);
+            }
+            break;
+        }
+        remaining -= cost;
+        selected.push(trimmed);
+    }
+    selected.reverse();
+    if dropped {
+        if let Some(system) = head.first_mut() {
+            if let Some(content) = system.get("content").and_then(Value::as_str) {
+                system["content"] = json!(format!("{content}{CONTEXT_TRIM_NOTE}"));
+            }
+        }
+    }
+    head.extend(selected);
+    head
+}
+
+fn trim_messages_for_model(messages: &[Value]) -> Vec<Value> {
+    trim_messages_with_budget(messages, MODEL_CONTEXT_CHAR_BUDGET, MODEL_MESSAGE_CHAR_CAP)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -764,6 +851,38 @@ mod tests {
         assert_eq!(unexpected_provider_sections(bad, report), vec!["duckduckgo — не ответил"]);
         let good = "## Результат\n### 1. Yandex — ответил\n### 2. DeepSeek Basic — ответил\n### Вывод";
         assert!(unexpected_provider_sections(good, report).is_empty());
+    }
+
+    #[test]
+    fn context_trimming_keeps_system_and_latest_messages_within_budget() {
+        let mut messages = vec![json!({"role":"system","content":"SYSTEM"})];
+        for i in 0..20 {
+            messages.push(json!({"role":"user","content":format!("message-{i}: {}", "x".repeat(1000))}));
+        }
+        let trimmed = trim_messages_with_budget(&messages, 5000, 4000);
+        assert!(trimmed.len() < messages.len());
+        assert_eq!(trimmed[0]["role"], "system");
+        assert!(trimmed[0]["content"].as_str().unwrap().starts_with("SYSTEM"));
+        assert!(trimmed[0]["content"].as_str().unwrap().contains("СОКРАЩЕНИЕ КОНТЕКСТА"));
+        assert!(trimmed.last().unwrap()["content"].as_str().unwrap().starts_with("message-19:"));
+        let total: usize = trimmed.iter().map(message_content_chars).sum();
+        assert!(total <= 5000, "trimmed context exceeded budget: {total}");
+        // Полная история в исходном векторе не изменяется.
+        assert_eq!(messages.len(), 21);
+        assert!(messages[1]["content"].as_str().unwrap().len() > 1000);
+    }
+
+    #[test]
+    fn context_trimming_caps_single_giant_message_and_keeps_latest() {
+        let big = "a".repeat(1000) + &"b".repeat(1000);
+        let messages = vec![
+            json!({"role":"system","content":"SYSTEM"}),
+            json!({"role":"user","content":big}),
+        ];
+        let trimmed = trim_messages_with_budget(&messages, 500, 300);
+        let content = trimmed.last().unwrap()["content"].as_str().unwrap();
+        assert!(content.contains("фрагмент сокращён для контекста"));
+        assert!(content.chars().count() < 500);
     }
 
     #[test]

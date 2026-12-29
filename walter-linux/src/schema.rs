@@ -48,7 +48,10 @@ fn parse_xml_tool_call(content: &str) -> Option<IntendedAction> {
             .ok()
             .and_then(|regex| regex.captures(body))
             .and_then(|captures| captures.get(1))
-            .map(|value| xml_unescape(value.as_str()))
+            .map(|value| {
+                let decoded = xml_unescape(value.as_str());
+                if decoded.trim() == "null" { String::new() } else { decoded }
+            })
             .unwrap_or_default()
     };
     Some(IntendedAction {
@@ -151,12 +154,13 @@ fn parse_native_tag(content: &str) -> Option<IntendedAction> {
 
 /// Разбор действия: строгий JSON, XML tool_calls (DeepSeek XML fallback), затем ремонт регулярками.
 pub fn parse_action(content: &str) -> Option<IntendedAction> {
-    if content.contains("<tool_calls") && content.contains("<invoke") {
-        if let Some(action) = parse_xml_tool_call(content) {
+    let normalized = normalize_dsml(content);
+    if normalized.contains("<invoke") {
+        if let Some(action) = parse_xml_tool_call(&normalized) {
             return Some(action);
         }
     }
-    if let Some(action) = parse_native_tag(content) {
+    if let Some(action) = parse_native_tag(&normalized) {
         return Some(action);
     }
     if let Ok(root) = serde_json::from_str::<Value>(content.trim()) {
@@ -204,12 +208,34 @@ pub fn parse_action(content: &str) -> Option<IntendedAction> {
     })
 }
 
+/// DeepSeek Flash иногда использует нативную разметку DSML вместо JSON:
+/// `<｜｜DSML｜｜ invoke name="shell_run">...`. Приводим её к обычному XML,
+/// который разбирает существующий parse_xml_tool_call. Содержимое не меняется.
+fn normalize_dsml(content: &str) -> String {
+    let mut text = content.to_string();
+    for marker in ["<｜｜DSML｜｜", "<｜DSML｜｜", "<||DSML||", "<|DSML|"] {
+        let close = format!("</{}", &marker[1..]);
+        for tag in ["calls", "function_calls", "tool_calls"] {
+            text = text.replace(&format!("{marker} {tag}>"), "<tool_calls>");
+            text = text.replace(&format!("{close} {tag}>"), "</tool_calls>");
+        }
+        for name in ["invoke", "parameter"] {
+            text = text.replace(&format!("{marker} {name} "), &format!("<{name} "));
+            text = text.replace(&format!("{close} {name}>"), &format!("</{name}>"));
+        }
+    }
+    text
+}
+
 /// Безопасная классификация сбоя схемы для journal и текста автоповтора.
 /// Содержимое ответа модели не логируется и не отправляется наружу.
 pub fn schema_failure_reason(content: &str) -> &'static str {
     let text = content.trim();
     if text.is_empty() {
         return "пустой ответ";
+    }
+    if text.contains("DSML") {
+        return "нераспознанный DSML tool call";
     }
     if text.contains("<tool_call") || text.contains("<function_call") {
         return "нераспознанный native tool call";
@@ -289,6 +315,22 @@ PY</parameter>
     }
 
     #[test]
+    fn parses_deepseek_dsml_tool_calls() {
+        let raw = r#"
+<｜｜DSML｜｜ calls>
+<｜｜DSML｜｜ invoke name="shell_run">
+<｜｜DSML｜｜ parameter name="app" string="false">null</｜｜DSML｜｜ parameter>
+<｜｜DSML｜｜ parameter name="query" string="true">echo "ok"
+uname -a</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>"#;
+        let action = parse_action(raw).expect("DSML call should parse");
+        assert_eq!(action.action, "shell_run");
+        assert_eq!(action.query, "echo \"ok\"\nuname -a");
+        assert!(action.app.is_empty());
+    }
+
+    #[test]
     fn parses_native_function_call_json_and_string_arguments() {
         let raw = r#"{"name":"shell_run","arguments":{"query":"echo ok"}}"#;
         let action = parse_action(raw).unwrap();
@@ -329,6 +371,10 @@ PY</parameter>
         assert_eq!(
             schema_failure_reason(r#"{"name":"shell_run","arguments":42}"#),
             "native call без корректных аргументов"
+        );
+        assert_eq!(
+            schema_failure_reason("<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name=\"x\">"),
+            "нераспознанный DSML tool call"
         );
     }
 }
