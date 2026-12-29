@@ -4,6 +4,12 @@
 
 ## Статус
 
+v0.32.15:
+
+- исправлена загрузка длинных бесед: `network-manipulation` весит 4,3 МБ, а IPC-кадр ограничивался 2 МБ;
+- лимит кадра backend/GUI увеличен до 64 МБ, поэтому полная история снова открывается;
+- Privacy audit и Release core/tools/cli/SHA256.
+
 v0.32.14:
 
 - найдена причина повторных schema-сбоев Flash: нативные DeepSeek DSML tool-calls (`<｜｜DSML｜｜ invoke name="shell_run">`) не разбирались;

@@ -64,13 +64,17 @@ fn queue_path() -> PathBuf {
         .join("event-queue.json")
 }
 
+/// Верхний предел одного IPC-кадра. Полная история длинной беседы может весить
+/// несколько мегабайт; слишком низкий лимит делает её недоступной для GUI.
+const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
 fn read_line(reader: &mut BufReader<UnixStream>) -> Result<Option<String>, String> {
     let mut line = String::new();
     let count = reader.read_line(&mut line).map_err(|e| e.to_string())?;
     if count == 0 {
         return Ok(None);
     }
-    if line.len() > 2_000_000 {
+    if line.len() > MAX_FRAME_BYTES {
         return Err("backend: слишком большой кадр".to_string());
     }
     Ok(Some(line))
